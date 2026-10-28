@@ -13,6 +13,7 @@ blitz, a missing rating change) raises instead of being guessed at.
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -48,6 +49,7 @@ LICHESS_EXPORT_MIN_INTERVAL = settings.LICHESS_EXPORT_MIN_INTERVAL  # seconds be
 _lichess_lock = asyncio.Lock()
 _lichess_last_export = 0.0
 _chesscom_lock = asyncio.Lock()
+log = logging.getLogger("playmoreblitz.sources")
 
 
 class SourceError(Exception):
@@ -223,6 +225,131 @@ def parse_chesscom_month(data, username):
     for i in range(1, len(games)):
         games[i] = replace(games[i], rating_before=games[i - 1].rating_after)
     return games
+
+
+# --- Chess.com's PGN archive, for when a month's JSON archive fails ----------
+#
+# The PGN download has the same games with the same ratings and end times, but no rated flag, no time class and the
+# result as words. Each game is turned into the JSON archive's shape so parse_chesscom_month reads it as usual.
+
+CC_PGN_WINS = {"checkmate": "checkmated", "resignation": "resigned", "on time": "timeout", "game abandoned": "abandoned"}
+CC_PGN_DRAWS = {"agreement": "agreed", "repetition": "repetition", "stalemate": "stalemate",
+                "insufficient material": "insufficient", "timeout vs insufficient material": "timevsinsufficient",
+                "50-move rule": "50move"}
+_chesscom_rated = {}  # game url -> rated, from an opponent's archive; it never changes, so it is asked once
+
+
+def _chesscom_time_class(time_control):
+    """Chess.com's class for a time control: its expected length is the base time plus 40 increments."""
+    if "/" in time_control or not re.fullmatch(r"\d+(\+\d+)?", time_control):
+        return "daily"
+    base, _, inc = time_control.partition("+")
+    expected = int(base) + 40 * int(inc or 0)
+    return "bullet" if expected < 180 else "blitz" if expected < 600 else "rapid"
+
+
+def _chesscom_rules(headers):
+    """"chess" only for a plain live game from the starting position; anything else is named so it is left out."""
+    if headers.get("Variant"):
+        return headers["Variant"].lower().replace(" ", "")
+    event = headers.get("Event", "")
+    if event.startswith("Live Chess - "):
+        return event[len("Live Chess - "):].lower().replace(" ", "")
+    return "fromposition" if headers.get("SetUp") == "1" else "chess"
+
+
+def _chesscom_pgn_results(headers):
+    """(white's code, black's code) as the JSON archive gives them, from Result and Termination."""
+    result, termination = headers.get("Result"), headers.get("Termination", "")
+    if result == "1/2-1/2" and termination.startswith("Game drawn by "):
+        code = CC_PGN_DRAWS.get(termination[len("Game drawn by "):])
+        if code:
+            return code, code
+    elif result in ("1-0", "0-1"):
+        how = next((code for words, code in CC_PGN_WINS.items() if termination.endswith(" " + words)), None)
+        if how:
+            return ("win", how) if result == "1-0" else (how, "win")
+    raise UnknownResult(f"chess.com ending '{shorten(termination)}' isn't one I know how to count")
+
+
+def parse_chesscom_pgn_month(text):
+    """Chess.com's PGN archive as the JSON archive's games, without `rated`, which the PGN doesn't give."""
+    games = []
+    for block in re.split(r"\n\s*\n(?=\[Event )", text.strip()):
+        headers = dict(re.findall(r'\[(\w+) "([^"]*)"\]', block))
+        if "Link" not in headers:
+            continue
+        try:
+            ended = datetime.strptime(f"{headers['EndDate']} {headers['EndTime']}", "%Y.%m.%d %H:%M:%S")
+            white_code, black_code = _chesscom_pgn_results(headers)
+            games.append({
+                "url": headers["Link"],
+                "end_time": int(ended.replace(tzinfo=timezone.utc).timestamp()),
+                "time_control": headers["TimeControl"],
+                "time_class": _chesscom_time_class(headers["TimeControl"]),
+                "rules": _chesscom_rules(headers),
+                "pgn": block,
+                "white": {"username": headers["White"], "rating": int(headers["WhiteElo"]), "result": white_code},
+                "black": {"username": headers["Black"], "rating": int(headers["BlackElo"]), "result": black_code},
+            })
+        except (KeyError, ValueError) as why:
+            raise SourceError(f"chess.com sent a PGN game I can't read ({shorten(str(why))})") from None
+    return games
+
+
+def _me(game, user):
+    return game["white"] if game["white"]["username"].lower() == user else game["black"]
+
+
+def _opponent(game, user):
+    return game["black"] if game["white"]["username"].lower() == user else game["white"]
+
+
+async def _chesscom_month_from_pgn(session, username, start):
+    """One month as a JSON-like archive, from the PGN download. Rated: a blitz game where the player's rating moved
+    from their previous blitz game changed it, so it is rated. Any other (a draw between equal ratings, a win against a
+    much lower rating, the first game) is looked up in the opponent's archive, which says. If that can't settle it the
+    month fails, rather than guessing."""
+    user = username.lower()
+    url = f"https://api.chess.com/pub/player/{user}/games/{start.year}/{start.month:02d}/pgn"
+    try:
+        async with _chesscom_lock:
+            text = await _get(session, "chess.com", url, username, timeout=MONTH_TIMEOUT)
+    except NoSuchUser:
+        raise SourceError(CHESSCOM_MONTH_FAULT) from None
+    games = sorted(parse_chesscom_pgn_month(text), key=lambda g: g["end_time"])
+    archives, previous = {}, None
+    for game in games:
+        if game["time_class"] != "blitz" or game["rules"] != "chess":
+            continue
+        rating = _me(game, user)["rating"]
+        if previous is not None and rating != previous:
+            game["rated"] = True
+        else:
+            game["rated"] = await _rated_by_opponent(session, game, user, start, archives)
+        previous = rating
+    log.warning("chess.com's archive of %s for %s failed: read from its PGN download instead", start.strftime("%Y-%m"), username)
+    return {"games": games}
+
+
+async def _rated_by_opponent(session, game, user, start, archives):
+    if game["url"] in _chesscom_rated:
+        return _chesscom_rated[game["url"]]
+    opponent = _opponent(game, user)["username"]
+    if opponent.lower() not in archives:
+        try:
+            check_username(opponent)
+            url = f"https://api.chess.com/pub/player/{opponent.lower()}/games/{start.year}/{start.month:02d}"
+            async with _chesscom_lock:
+                archives[opponent.lower()] = _json("chess.com", await _get(session, "chess.com", url, opponent,
+                                                                             timeout=MONTH_TIMEOUT))
+        except SourceError:
+            archives[opponent.lower()] = {}
+    found = next((g for g in archives[opponent.lower()].get("games", []) if g.get("url") == game["url"]), None)
+    if found is None or "rated" not in found:
+        raise SourceError(CHESSCOM_MONTH_FAULT)
+    _chesscom_rated[game["url"]] = bool(found["rated"])
+    return _chesscom_rated[game["url"]]
 
 
 # --- Lichess ---------------------------------------------------------------
@@ -402,11 +529,14 @@ async def month_games(session, site, username, month, *, after=None, limit=None)
             except NoSuchUser:
                 text = None
         if text is None:
-            # Chess.com sometimes fails one month's archive with a 404 ("an internal error") for an account that exists:
-            # say so, and keep "no account" for one that really is gone (the profile raises NoSuchUser).
+            # Chess.com sometimes fails one month's archive with a 404 ("an internal error") for an account that exists,
+            # while the same month's PGN download works: read that instead. An account that really is gone still says
+            # "no account" (the profile raises NoSuchUser).
             await account_name(session, site, username)
-            raise SourceError(CHESSCOM_MONTH_FAULT)
-        games = only_after(parse_chesscom_month(_json(site, text), username), after)
+            data = await _chesscom_month_from_pgn(session, username, start)
+        else:
+            data = _json(site, text)
+        games = only_after(parse_chesscom_month(data, username), after)
         return games[:limit] if limit is not None else games
 
     if site == "lichess":

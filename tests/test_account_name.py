@@ -99,7 +99,9 @@ def test_a_failing_chesscom_month_for_an_account_that_exists_says_it_is_chesscom
         fetch()
     assert not isinstance(failed.value, sources.NoSuchUser) and "fault on their side" in str(failed.value)
     assert len(str(failed.value)) <= 80  # !results shows the first 80 characters
-    assert urls == ["https://api.chess.com/pub/player/alice/games/2026/10", "https://api.chess.com/pub/player/alice"]
+    # the month, then the profile (it exists), then the PGN download, which fails here too
+    assert urls == ["https://api.chess.com/pub/player/alice/games/2026/10", "https://api.chess.com/pub/player/alice",
+                    "https://api.chess.com/pub/player/alice/games/2026/10/pgn"]
 
 
 def test_a_chesscom_account_that_is_really_gone_still_says_no_account(monkeypatch):
