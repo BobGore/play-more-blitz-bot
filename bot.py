@@ -506,7 +506,7 @@ def _one_per_site_message(site, existing=None):
     return f"you already have a {site} account on the list{have} - it's one per site. Use `!remove` first, or ask an admin."
 
 
-@bot.command()
+@bot.command(cooldown_after_parsing=True)
 @commands.dynamic_cooldown(_cooldown_for, commands.BucketType.user)
 async def add(ctx, username: str, site: str, owner: Optional[discord.User] = None):
     """Register a Chess.com or Lichess account. Admins can name someone else as the owner."""
@@ -857,14 +857,14 @@ async def _player_stats(ctx, username, site, command, full, month_text=None):
         await ctx.send(message)
 
 
-@bot.command(name="mystats", aliases=["stats"])
+@bot.command(name="mystats", aliases=["stats"], cooldown_after_parsing=True)
 @commands.dynamic_cooldown(_cooldown_for, commands.BucketType.user)
 async def mystats(ctx, username: Optional[str] = None, site: Optional[str] = None, month: Optional[str] = None):
     """Results and openings for one player this month, or another month: your own account, or any registered player."""
     await _player_stats(ctx, username, site, "mystats", full=False, month_text=month)
 
 
-@bot.command(name="mystatsfull", aliases=["statsfull"])
+@bot.command(name="mystatsfull", aliases=["statsfull"], cooldown_after_parsing=True)
 @commands.dynamic_cooldown(_cooldown_for, commands.BucketType.user)
 async def mystatsfull(ctx, username: Optional[str] = None, site: Optional[str] = None, month: Optional[str] = None):
     """Records and the splits by opponent rating, colour, weekday and time of day."""
