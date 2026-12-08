@@ -168,7 +168,7 @@ disk. To restore: stop the bot, copy a backup over the live file, start the bot.
    totals rewritten from that (the running totals are not trusted for the final figure); next month's rows are created;
    the final table is posted at 9am UK. If any player's fetch fails, nothing is written and the failures are named.
    `!closemonth` (admin, DM) runs the same job by hand; it never closes or posts twice.
-4. **Show it**: `!results [month]`, `!mystats` and `!mystatsfull` (channel or DM), `!history`, `!myhistory` and `!lastgame` (DM commands). `!results` reads the stored totals only.
+4. **Show it**: `!results [month]`, `!topgainers [month]`, `!mystats` and `!mystatsfull` (channel or DM), `!history`, `!myhistory` and `!lastgame` (DM commands). `!results` and `!topgainers` read the stored totals only.
    `!mystats` fetches a month's games (through `gamecache`) because openings and splits need the details, so it is
    throttled (`COOLDOWN_SECONDS`) and polite to the sites (`sources.py`: serial per site, timeouts, spacing).
 
@@ -506,8 +506,8 @@ Counts only, 35 days.
 
 | | In the server channel | In a DM to the bot | Slash |
 | --- | --- | --- | --- |
-| Anyone | `!add` (own account, one per site), `!remove` (own), `!results`, `!mystats`, `!mystatsfull`, `!100gob`, `!100gobnext`, `!helpblitzbot` | `!obit`, `!blundermap` (testers first), `!export`, `!backfill`, `!myhistory` (registered members who are on the server); `!history`, `!lastgame`, `!mystats`, `!mystatsfull` (anyone on the server; the last two also in the channel) | `/obit`, `/export`, `/backfill`, `/100gob`, `/100gobnext` |
-| Admins (`ADMIN_USER_IDS`) | as above, plus `!add` for others (naming the member), `!remove` anyone; exempt from cooldowns | `!analysisq`, `!queuemonth [month]`, `!backfillfor <username> <month> [site]`, `!closemonth`, `!setowner`, `!usage`, `!gamestate`, `!obitfor`, `!blundermapfor`, `!say <message>` | |
+| Anyone | `!add` (own account, one per site), `!remove` (own), `!results`, `!topgainers`, `!mystats`, `!mystatsfull`, `!100gob`, `!100gobnext`, `!helpblitzbot` | `!obit`, `!blundermap` (testers first), `!export`, `!backfill`, `!myhistory` (registered members who are on the server); `!history`, `!lastgame`, `!mystats`, `!mystatsfull` (anyone on the server; the last two also in the channel) | `/obit`, `/export`, `/backfill`, `/100gob`, `/100gobnext` |
+| Admins (`ADMIN_USER_IDS`) | as above, plus `!add` for others (naming the member), `!remove` anyone, `!bestgame [month]` (also by DM); exempt from cooldowns | `!analysisq`, `!queuemonth [month]`, `!backfillfor <username> <month> [site]`, `!closemonth`, `!setowner`, `!usage`, `!gamestate`, `!obitfor`, `!blundermapfor`, `!say <message>` | |
 | Everyone else in a channel that isn't allowed | ignored | ignored | refused privately |
 
 ## 11. Watching over it

@@ -73,6 +73,7 @@ USAGE = {
     "100gob": "!100gob [username] [site]",
     "100gobnext": "!100gobnext [username] [site]",
     "results": "!results [month]",
+    "topgainers": "!topgainers [month|ytd]",
     "mystats": "!mystats [username] [site] [month]",
     "mystatsfull": "!mystatsfull [username] [site] [month]",
     "history": "!history [username] [site]",
@@ -86,6 +87,7 @@ USAGE = {
     "setowner": "!setowner <username> <@member> [site]",
     "backfillfor": "!backfillfor <username> <month> [site]",
     "gamestate": "!gamestate <game link or id>",
+    "bestgame": "!bestgame [month]",
     "obitfor": "!obitfor <game link or id> [username]",
     "blundermap": "!blundermap [month] [site]",
     "blundermapfor": "!blundermapfor <username> [site] [month]",
@@ -284,7 +286,7 @@ async def _alert_admins(key, text, repeat=monitoring.REPEAT_SECONDS):
         return
     for user_id in ALERT_USER_IDS:
         try:
-            await _dm(user_id, [f"⚠ PlayMoreBlitz: {text}"])
+            await _dm(user_id, [f"⚠ PlayMore{settings.PERF.capitalize()}: {text}"])
         except Exception:
             log.exception("couldn't send an alert to %s: %s", user_id, text[:100])
 
@@ -398,7 +400,7 @@ async def on_ready():
             log.exception("catch-up posts crashed")
 
 
-DM_COMMANDS = ("obit", "blundermap", "export", "clear", "backfill", "history", "myhistory", "lastgame", "mystats", "mystatsfull")  # the commands members can send the bot in a direct message (mystats and mystatsfull also work in the channel)
+DM_COMMANDS = ("obit", "blundermap", "export", "clear", "backfill", "history", "myhistory", "lastgame", "mystats", "mystatsfull", "bestgame")  # the commands members can send the bot in a direct message (mystats, mystatsfull and bestgame also work in the channel)
 ADMIN_DM_COMMANDS = ("analysisq", "queuemonth", "backfillfor", "closemonth", "setowner", "usage", "gamestate", "obitfor", "blundermapfor", "say")  # system-type commands: an admin's, and only in a direct message
 ADMIN_HINT = "Admin commands work only in a direct message to me: send it there."
 
@@ -466,15 +468,20 @@ def help_messages():
         "showing where your blunders happen, with a flashcard for each. One file per account, or give a site for one. "
         "Your flashcard progress is kept in that browser. Direct message only\n"
         if settings.BLUNDERMAP_DB and settings.BLUNDERMAP_EVERYONE else "")
+    gob_lines = (
+        f"`!100gob [username]` - join this month's challenge: {GOB_TARGET} games of {settings.PERF}. Or `/100gob`\n"
+        "`!100gobnext [username]` - sign up for next month's challenge. Or `/100gobnext`\n"
+        if GOB_TARGET > 0 else ""
+    )
     return [
-        "**PlayMoreBlitz bot** - counts each member's rated blitz games this month.\n"
+        f"**PlayMore{settings.PERF.capitalize()} bot** - counts each member's rated {settings.PERF} games this month.\n"
         f"`{USAGE['add']}` - register your own account, one per site. "
         "It counts this month's games so far; earlier months aren't counted\n"
         "`!remove <username> [site]` - takes a player off the list (whoever added them)\n"
         "`!results [month]` - this month so far for everyone on the list (refreshed every "
         f"{REFRESH_INTERVAL_MINUTES} minutes), or a past month's final table: `!results august`, `!results last`\n"
-        f"`!100gob [username]` - join this month's challenge: {GOB_TARGET} games of blitz. Or `/100gob`\n"
-        "`!100gobnext [username]` - sign up for next month's challenge. Or `/100gobnext`\n"
+        f"`!topgainers [month|ytd]` - top 3 rating gainers with more than {settings.MIN_GAINER_GAMES} games this month, a past month, or year-to-date (`!topgainers ytd`)\n"
+        f"{gob_lines}"
         "`!mystats [username] [month]` - one player's results and openings this month, or another month (yours if no name). Also by DM\n"
         "`!mystatsfull [username] [month]` - their records and splits by opponent, colour, day and time. Also by DM\n",
         "**Private commands** - in a direct message to the bot; only you see the replies.\n"
@@ -495,7 +502,7 @@ def help_messages():
     ]
 
 
-@bot.command(name="helpblitzbot")
+@bot.command(name="helpblitzbot", aliases=["helprapidbot", "helpclassicalbot", "helpbot"])
 async def help_blitz_bot(ctx):
     for text in help_messages():
         await ctx.send(text)
@@ -513,6 +520,9 @@ async def add(ctx, username: str, site: str, owner: Optional[discord.User] = Non
     site = site.lower()
     if site not in sources.SITES:
         await _reject(ctx, "the site must be `chess.com` or `lichess`", refund_cooldown=True)
+        return
+    if not sources.supports(site):
+        await _reject(ctx, f"{site} doesn't have a {settings.PERF} rating", refund_cooldown=True)
         return
 
     person = owner or ctx.author
@@ -547,7 +557,10 @@ async def add(ctx, username: str, site: str, owner: Optional[discord.User] = Non
                 await _reject(ctx, str(exc), refund_cooldown=True)
                 return
 
-    outcome = await asyncio.to_thread(store.add_player, site, username, person.id, month, start, one_per_site=limited)
+    outcome = await asyncio.to_thread(
+        store.add_player, site, username, person.id, month, start,
+        one_per_site=limited, discord_name=getattr(person, "display_name", None),
+    )
     if outcome == store.EXISTS:  # someone added them while we were on the phone to the site
         await _reject(ctx, f"{username} is already on the list for {site}", refund_cooldown=True)
         return
@@ -663,8 +676,11 @@ async def _join_slash(interaction, username, site, month, when, command):
     """/100gob and /100gobnext: nothing in the channel. A private reply, and on success a DM confirming the sign-up - to
     whoever asked, so an admin signing someone else up gets it, not the member. If the DM can't be sent, the sign-up has
     still happened, so the private reply carries the confirmation itself."""
+    if GOB_TARGET <= 0:
+        await interaction.response.send_message(f"There is no monthly challenge for {settings.PERF} right now.", ephemeral=True)
+        return
     if interaction.channel_id not in ALLOWED_CHANNEL_IDS:
-        await interaction.response.send_message("This command only works in the blitz channel.", ephemeral=True)
+        await interaction.response.send_message(f"This command only works in the {settings.PERF} channel.", ephemeral=True)
         return
     await _count(command, interaction.user.id)
     await interaction.response.defer(ephemeral=True)
@@ -688,12 +704,18 @@ async def _join_slash(interaction, username, site, month, when, command):
 async def gob(ctx, username: Optional[str] = None, site: Optional[str] = None):
     """Join this month's 100GOB challenge. If the month's row doesn't exist yet the
     sign-up is kept and applied when it is created."""
+    if GOB_TARGET <= 0:
+        await _reject(ctx, f"there is no monthly challenge for {settings.PERF} right now")
+        return
     await _join_challenge(ctx, username, site, sources.current_month(), "this month", "100gob")
 
 
 @bot.command(name="100gobnext")
 async def gob_next(ctx, username: Optional[str] = None, site: Optional[str] = None):
     """Sign up for next month's 100GOB challenge (next month means the month after the current UTC month)."""
+    if GOB_TARGET <= 0:
+        await _reject(ctx, f"there is no monthly challenge for {settings.PERF} right now")
+        return
     month = sources.next_month(sources.current_month())
     await _join_challenge(ctx, username, site, month, f"for {render.month_title(month)}", "100gobnext")
 
@@ -897,7 +919,10 @@ async def setowner(ctx, username: str, member: discord.User, site: Optional[str]
                            f"`!setowner {username} @member {matches[0].site}`")
         return
     player = matches[0]
-    outcome = await asyncio.to_thread(store.set_owner, player.site, player.username, member.id, one_per_site=not _is_admin(member.id))
+    outcome = await asyncio.to_thread(
+        store.set_owner, player.site, player.username, member.id,
+        one_per_site=not _is_admin(member.id), discord_name=getattr(member, "display_name", None),
+    )
     if outcome == store.LIMIT:
         await _reject(ctx, f"that member already has a {player.site} account on the list - it's one per site (admins can hold several)")
     elif outcome == store.UNCHANGED:
@@ -924,6 +949,17 @@ async def gamestate(ctx, game: str):
         await _reject(ctx, "I don't hold anything for that game.")
         return
     await ctx.send(render_analysis.render_gamestate(row))
+
+
+@bot.command(name="bestgame", aliases=["bestgames"])
+@commands.check(_admin_only)
+async def bestgame(ctx, month: Optional[str] = None):
+    """Admins only: top 5 highest-accuracy non-timeout wins in a month (starts at 90%/90%, stepping down by 1%)."""
+    chosen = await _month_or_reject(ctx, month, sources.current_month())
+    if chosen is None:
+        return
+    threshold, games = await asyncio.to_thread(analysis_reports.best_games, chosen)
+    await ctx.send(render_analysis.render_best_games(chosen, threshold, games))
 
 
 async def _held_game(refs):
@@ -1519,11 +1555,25 @@ def _may_use_blundermap(user_id):
     return settings.BLUNDERMAP_EVERYONE or _is_admin(user_id) or user_id in settings.BLUNDERMAP_USERS
 
 
+async def _blundermap_period_or_reject(ctx, month):
+    """Resolve `!blundermap` period: a month (`YYYY-MM`, name, `last`), `ytd`, `YYYY`, or `all`."""
+    current = sources.current_month()
+    if month:
+        low = month.strip().lower()
+        if low == "all":
+            return "all"
+        if low == "ytd":
+            return current[:4]
+        if len(low) == 4 and low.isdigit():
+            return low
+    return await _month_or_reject(ctx, month, current)
+
+
 async def _blundermap_parts(user_id, accounts, month, *, whose=None):
     """Build the map of `month` for each account in `accounts` with analysed games, one after another, and DM them to
     `user_id`: one message per account, the file with a line saying how much of the month is on it. `whose` is set for an
     admin's !blundermapfor, which is read-only and tells the member nothing. Runs as a task after the command has replied."""
-    title = render.month_title(month)
+    title = blundermap_build.period_title(month)
     parts = []
     for account in accounts:
         label = f"`{account.username}` · {render.SITE_NAMES.get(account.site, account.site)}"
@@ -1567,7 +1617,7 @@ async def _blundermap_start(ctx, accounts, month, *, whose=None):
             _blundermaps_building.discard(user_id)
 
     await _react(ctx, "⏳")
-    title = render.month_title(month)
+    title = blundermap_build.period_title(month)
     try:
         await ctx.send(f"Making your blunder map for {title}: a busy month takes a minute or two. I'll send it here."
                        if whose is None else f"Making {whose}'s blunder map for {title}: I'll send it here.")
@@ -1611,7 +1661,7 @@ async def blundermap_command(ctx, first: Optional[str] = None, second: Optional[
         if not accounts:
             await _reject(ctx, _no_account_on(site))
             return
-    chosen = await _month_or_reject(ctx, month, sources.current_month())
+    chosen = await _blundermap_period_or_reject(ctx, month)
     if chosen is None:
         return
     if ctx.author.id in _blundermaps_building:
@@ -1641,7 +1691,7 @@ async def blundermapfor(ctx, username: str, first: Optional[str] = None, second:
     player = await _pick_player(ctx, username, site, "blundermapfor")
     if player is None:
         return
-    chosen = await _month_or_reject(ctx, month, sources.current_month())
+    chosen = await _blundermap_period_or_reject(ctx, month)
     if chosen is None:
         return
     if ctx.author.id in _blundermaps_building:
@@ -1922,17 +1972,43 @@ async def results(ctx, month: Optional[str] = None):
         return
     now = datetime.now(timezone.utc)
     if chosen == current:
-        rows = await asyncio.to_thread(store.results, chosen)
-        signed_up = await asyncio.to_thread(store.signups, sources.next_month(chosen))
+        rows = [r for r in await asyncio.to_thread(store.results, chosen) if sources.supports(r.site)]
+        signed_up = await asyncio.to_thread(store.signups, sources.next_month(chosen)) if GOB_TARGET > 0 else ()
         messages = render.render_results(rows, chosen, now, GOB_TARGET, signed_up)
     else:
-        rows = await asyncio.to_thread(store.results, chosen, True)  # only the players who were in that month
+        rows = [r for r in await asyncio.to_thread(store.results, chosen, True) if sources.supports(r.site)]  # only the players who were in that month
         if not rows:
             await ctx.send(await _no_data_text(chosen))
             return
         messages = render.render_results(rows, chosen, now, GOB_TARGET, final=True)
     for message in messages:
         await ctx.send(message)
+
+
+@bot.command(name="topgainers")
+async def topgainers(ctx, month: Optional[str] = None):
+    """Top 3 rating gainers with more than 20 games this month, a past month, or year-to-date (`!topgainers ytd`)."""
+    current = sources.current_month()
+    if month and (month.lower() == "ytd" or (len(month) == 4 and month.isdigit())):
+        year = current[:4] if month.lower() == "ytd" else month
+        rows = await asyncio.to_thread(store.ytd_results, year)
+        if not rows:
+            await ctx.send(f"No results recorded for {year}.")
+            return
+        await ctx.send(render.render_top_gainers(rows, year))
+        return
+    chosen = await _month_or_reject(ctx, month, current)
+    if chosen is None:
+        return
+    if chosen == current:
+        rows = await asyncio.to_thread(store.results, chosen)
+        await ctx.send(render.render_top_gainers(rows, chosen))
+    else:
+        rows = await asyncio.to_thread(store.results, chosen, True)
+        if not rows:
+            await ctx.send(await _no_data_text(chosen))
+            return
+        await ctx.send(render.render_top_gainers(rows, chosen, final=True))
 
 
 HISTORY_HINT = "Send me `!history [username] [site]` in a direct message: it works only there."
@@ -2013,6 +2089,8 @@ async def myhistory(ctx, site: Optional[str] = None):
 @bot.event
 async def on_command(ctx):
     log.info("command !%s from %s in channel %s", ctx.command.qualified_name, ctx.author.id, ctx.channel.id)
+    if settings.SHOW_DISCORD_NAME and getattr(ctx.author, "display_name", None):
+        asyncio.create_task(asyncio.to_thread(store.set_discord_name, ctx.author.id, ctx.author.display_name))
 
 
 @bot.before_invoke
@@ -2054,7 +2132,8 @@ if __name__ == "__main__":
     if not token:
         raise SystemExit("DISCORD_TOKEN is not set")
     store.check_location()  # refuse to start (and let the service retry) if the database's disk isn't there
-    # Held for as long as the bot runs: a second copy from this folder refuses to start.
-    _instance_lock = singleton.acquire(Path(__file__).with_name("playmoreblitz.lock"))
+    # Held for as long as the bot runs: a second copy of the same perf from this folder refuses to start.
+    lock_name = "playmoreblitz.lock" if settings.PERF == "blitz" else f"playmoreblitz-{settings.PERF}.lock"
+    _instance_lock = singleton.acquire(Path(__file__).with_name(lock_name))
     # log_handler=None: our own logging setup above is used, so each line appears once.
     bot.run(token, log_handler=None)

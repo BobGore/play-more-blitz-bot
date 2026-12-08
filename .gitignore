@@ -9,6 +9,8 @@
 *.db-wal
 *.db-shm
 playmoreblitz.lock
+playmoreblitz-*.lock
+lichess-export.lock
 
 # Environment
 venv/

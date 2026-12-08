@@ -22,6 +22,8 @@ def signup_call_due(now):
     before that month starts, until the month before it ends, so a bot that was down at
     the exact moment still makes the call late. Posting it only once is the caller's job.
     """
+    if settings.GOB_TARGET <= 0:
+        return None
     now = now.astimezone(UK)
     start = first_of_next_month(now.date())
     due_from = datetime.combine(start - timedelta(days=CALL_DAYS_BEFORE), POST_TIME.replace(tzinfo=None), tzinfo=UK)
@@ -45,6 +47,8 @@ def results_update_due(now, days=None):
     posting it only once is the caller's job.
     """
     days = settings.RESULTS_UPDATE_DAYS if days is None else days
+    if settings.GOB_TARGET <= 0:
+        return None
     now = now.astimezone(UK)
     today = now.date()
     call = first_of_next_month(today) - timedelta(days=CALL_DAYS_BEFORE)
@@ -66,6 +70,8 @@ def results_update_text(month, now):
     last = (first_of_next_month(today) - timedelta(days=1)).day
     gone, left = today.day, last - today.day
     title = render.month_title(month)
+    if settings.PERF != "blitz":
+        title = f"{title} {settings.PERF.capitalize()}"
     if gone <= left:
         return f"**{title}: {_days(gone)} in** - how are we all doing? {_days(left)} to go. Here's where everyone is:"
     return (f"**{title}: {_days(left)} to go** - still time to get some more games in before the month ends. "

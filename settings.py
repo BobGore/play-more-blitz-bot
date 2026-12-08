@@ -115,9 +115,26 @@ HEARTBEAT_URL = text("HEARTBEAT_URL")
 if HEARTBEAT_URL and not HEARTBEAT_URL.startswith("https://"):
     _fail("HEARTBEAT_URL", HEARTBEAT_URL, "an address starting with https://")
 
+# --- Time control & display ------------------------------------------------------------------------
+
+PERFS = ("blitz", "rapid", "classical")
+PERF = text("PERF", "blitz").lower()
+if PERF not in PERFS:
+    _fail("PERF", os.environ.get("PERF"), "one of: blitz, rapid, classical")
+
+# Hide players with 0 games from !results (off for blitz, on by default for rapid/classical).
+HIDE_ZERO_GAMES = flag("HIDE_ZERO_GAMES", PERF != "blitz")
+
+# Show a Discord display-name column in !results.
+SHOW_DISCORD_NAME = flag("SHOW_DISCORD_NAME", False)
+
+# Minimum games required (strictly greater than) to appear in !topgainers.
+_MIN_GAINER_DEFAULTS = {"blitz": 20, "rapid": 8, "classical": 4}
+MIN_GAINER_GAMES = whole_number("MIN_GAINER_GAMES", _MIN_GAINER_DEFAULTS[PERF], minimum=0)
+
 # --- The challenge and the timing ------------------------------------------------------------------
 
-GOB_TARGET = whole_number("GOB_TARGET", 100)  # games in the month that earn the tick
+GOB_TARGET = whole_number("GOB_TARGET", 100 if PERF == "blitz" else 0, minimum=0)  # 0 disables the challenge
 REFRESH_INTERVAL_MINUTES = whole_number("REFRESH_INTERVAL_MINUTES", 30)  # how often totals are brought up to date
 COOLDOWN_SECONDS = whole_number("COOLDOWN_SECONDS", 600, minimum=0)  # per user, on commands that call the sites
 POST_HOUR_UK = whole_number("POST_HOUR_UK", 9, minimum=0)  # scheduled posts go out at this hour, UK time (0-23)
@@ -192,6 +209,7 @@ DB_LOCK_TIMEOUT = seconds("DB_LOCK_TIMEOUT", 5.0)  # how long to wait for anothe
 # The names above that can be set in `.env` (PLAYMOREBLITZ_DB is the environment name for DB_PATH).
 # Tests keep the README and .env.example in step with this list.
 NAMES = (
+    "PERF", "HIDE_ZERO_GAMES", "SHOW_DISCORD_NAME", "MIN_GAINER_GAMES",
     "ALLOWED_CHANNEL_IDS", "POST_CHANNEL_ID", "ADMIN_USER_IDS", "ALERT_USER_IDS", "HEARTBEAT_URL",
     "GOB_TARGET", "REFRESH_INTERVAL_MINUTES", "COOLDOWN_SECONDS", "POST_HOUR_UK", "CALL_DAYS_BEFORE",
     "ANNOUNCEMENTS", "RESULTS_UPDATES", "RESULTS_UPDATE_DAYS",

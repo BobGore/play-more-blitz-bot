@@ -230,3 +230,27 @@ def render_gamestate(row):
                 text += f"  <{game_records.game_url(row['site'], row['game_id'], m.ply - 1)}>"
             lines.append(text)
     return "\n".join(lines)
+
+
+def render_best_games(month, threshold, games, *, start_threshold=90, min_plies=40):
+    """Admin DM summary of the highest-accuracy non-timeout wins in `month`."""
+    min_moves = min_plies // 2
+    title = f"**{render.month_title(month)} best games** (wins, ≥{min_moves} moves, timeouts excluded)"
+    if threshold is None or not games:
+        return f"{title}\nNo qualifying analysed wins found (≥{min_moves} moves, timeouts excluded)."
+
+    if threshold < start_threshold:
+        note = f"No games at {start_threshold}%+/{start_threshold}%+ — expanded down to **{threshold}%+ / {threshold}%+**."
+    else:
+        note = f"Both sides ≥ **{threshold}%**."
+
+    lines = [title, note]
+    for i, g in enumerate(games, 1):
+        moves = (g["plies"] + 1) // 2
+        ending = f", {g['ending']}" if g["ending"] else ""
+        url = game_records.game_url(g["site"], g["game_id"])
+        lines.append(
+            f"{i}. **{render._name(g['player'])}** vs {render._name(g['opponent'])} "
+            f"({moves} moves{ending}) — **{g['player_acc']:.1f}%** vs **{g['opp_acc']:.1f}%** — <{url}>"
+        )
+    return "\n".join(lines)

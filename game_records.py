@@ -40,6 +40,7 @@ def record(site, username, game):
     return {
         "site": site,
         "game_id": gid,
+        "perf": getattr(game, "perf", "blitz"),
         "month": ended.strftime("%Y-%m"),
         "ended_at": int(ended.timestamp()),
         "time_control": game.time_control,

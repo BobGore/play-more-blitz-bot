@@ -1,0 +1,21 @@
+[Unit]
+Description=PlayMoreClassical Discord bot
+After=network-online.target
+Wants=network-online.target
+
+# If the database lives on another disk (PLAYMOREBLITZ_DB in .env.classical), also wait for it to be mounted:
+# RequiresMountsFor=/mnt/archive
+
+[Service]
+Type=simple
+User=CHANGEME
+WorkingDirectory=/home/CHANGEME/playmoreblitz
+EnvironmentFile=/home/CHANGEME/playmoreblitz/.env.classical
+ExecStart=/home/CHANGEME/playmoreblitz/venv/bin/python bot.py
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

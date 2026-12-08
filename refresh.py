@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import aiohttp
 
 import analysis_feed
+import settings
 import sources
 import store
 
@@ -32,25 +33,42 @@ def _parse(stamp):
     return datetime.fromisoformat(stamp) if stamp else None
 
 
-async def refresh_player(session, player, month, *, now=None):
+async def refresh_player(session, player, month, *, now=None, perf=None):
     """Bring one player's totals for `month` up to date. Returns one of the outcomes above."""
     now = now or datetime.now(timezone.utc)
-    async with _locks[(player.site, player.username.lower())]:
-        row = await asyncio.to_thread(store.month_row, player.site, player.username, month)
+    p = settings.PERF if perf is None else perf
+    perf_kw = {"perf": perf} if perf is not None else {}
+    if not sources.supports(player.site, p):
+        return SKIPPED
+    async with _locks[(player.site, player.username.lower(), p)]:
+        row = await asyncio.to_thread(store.month_row, player.site, player.username, month, perf=p)
+        if row is None and p != "blitz":
+            try:
+                rating = await sources.start_rating(session, player.site, player.username, month, **perf_kw)
+            except sources.NoRating:
+                return SKIPPED
+            except sources.SourceError as exc:
+                log.warning("could not open %s %s for %s on %s: %s", p, month, player.username, player.site, exc)
+                return FAILED
+            except Exception:
+                log.exception("could not open %s %s for %s on %s", p, month, player.username, player.site)
+                return FAILED
+            await asyncio.to_thread(store.ensure_open_month, player.site, player.username, month, rating, perf=p)
+            row = await asyncio.to_thread(store.month_row, player.site, player.username, month, perf=p)
         if row is None or row["closed_at"]:
             return SKIPPED
 
         watermark = row["last_game_at"]
         try:
-            games = await sources.month_games(session, player.site, player.username, month, after=_parse(watermark))
+            games = await sources.month_games(session, player.site, player.username, month, after=_parse(watermark), **perf_kw)
         except sources.SourceError as exc:
-            await asyncio.to_thread(store.record_refresh_error, player.site, player.username, month, str(exc))
+            await asyncio.to_thread(store.record_refresh_error, player.site, player.username, month, str(exc), perf=p)
             log.warning("refresh failed for %s on %s: %s", player.username, player.site, exc)
             return FAILED
         except Exception:
             log.exception("refresh crashed for %s on %s", player.username, player.site)
             await asyncio.to_thread(
-                store.record_refresh_error, player.site, player.username, month, "unexpected error, see the log"
+                store.record_refresh_error, player.site, player.username, month, "unexpected error, see the log", perf=p
             )
             return FAILED
 
@@ -68,6 +86,7 @@ async def refresh_player(session, player, month, *, now=None):
                 end_rating=games[-1].rating_after if games else row["end_rating"],
                 last_game_at=games[-1].ended_at.isoformat() if games else watermark,
                 now=now.isoformat(),
+                perf=p,
             )
         )
         if not applied:

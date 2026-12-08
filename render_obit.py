@@ -133,7 +133,8 @@ def _time_part(row, side):
     data = _clock_data(row)
     outcome = render_analysis._outcome(row, side)
     on_time = outcome if row["ending"] == "timeout" and outcome in ("won", "lost") else None  # a game decided by a flag falling
-    found = clock_review.checks(data[0], side, data[1], data[2], on_time=on_time) if data else []
+    perf = row.get("perf") or "blitz"
+    found = clock_review.checks(data[0], side, data[1], data[2], on_time=on_time, perf=perf) if data else []
     if not found:
         return ""
     head = f"**Time** — {render_analysis.time_control_label(row['time_control'])}, from the clocks after every move"
@@ -143,7 +144,8 @@ def _time_part(row, side):
 def _clock_notes(row, side, moments):
     """The two Interesting notes that set the clock against the engine's verdict: your longest think, and mistakes played fast."""
     data = _clock_data(row)
-    return clock_review.interesting_notes(data[0], side, data[1], data[2], moments) if data else []
+    perf = row.get("perf") or "blitz"
+    return clock_review.interesting_notes(data[0], side, data[1], data[2], moments, perf=perf) if data else []
 
 
 def _opening_part(row, side):
@@ -290,7 +292,11 @@ def render_obit(username, site, row, side):
     theirs = "black" if side == "white" else "white"
     outcome = render_analysis._outcome(row, side)
     when = datetime.fromtimestamp(row["ended_at"], timezone.utc)  # the game's end, UTC
-    head = [f"**OBIT** · `{username}` · {render.SITE_NAMES.get(site, site)} · {when.day} {when:%b %Y}", render_analysis.time_control_label(row["time_control"])]
+    perf = row.get("perf") or "blitz"
+    tc_label = render_analysis.time_control_label(row["time_control"])
+    if perf != "blitz":
+        tc_label = f"{perf.capitalize()} · {tc_label}" if tc_label else perf.capitalize()
+    head = [f"**OBIT** · `{username}` · {render.SITE_NAMES.get(site, site)} · {when.day} {when:%b %Y}", tc_label]
     opponent = render._name(row[f"{theirs}_username"])  # a very long name is shortened
     rating = row[f"{theirs}_rating"]  # the opponent's rating going into the game, if the site said
     versus = f"{opponent} ({rating})" if rating else opponent

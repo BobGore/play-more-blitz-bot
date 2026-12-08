@@ -50,6 +50,25 @@ BUDGET_LOW = 0.45  # using under this share of the time budget means time was le
 LEAD_MARGIN = 0.03  # a clock lead or deficit must be over this share of the base time to count (3% is 9 s of 5 minutes)
 LEAD_MOVES = (10, 20, 30)  # the moves at which the clock lead is shown, and the last move
 
+# Per-perf overrides calibrated from ~4,300 games across 3+0..45+45: (open_good, open_bad, fast_seconds).
+# Blitz keeps the original module-level constants untouched; Rapid & Classical also measure BIG_THINK against
+# the 40-move budget (base + 40 * inc) so large increments don't trigger false warnings.
+_PERF_THRESHOLDS = {
+    "blitz": (OPEN_GOOD, OPEN_BAD, FAST_SECONDS),
+    "rapid": (0.18, 0.30, 5),
+    "classical": (0.20, 0.35, 10),
+}
+
+
+def _thresholds(perf):
+    if perf in ("rapid", "classical"):
+        return _PERF_THRESHOLDS[perf]
+    return (OPEN_GOOD, OPEN_BAD, FAST_SECONDS)
+
+
+def _think_budget(base, inc, perf):
+    return base if perf not in ("rapid", "classical") else base + 40 * inc
+
 # The reference pace: the average fraction of the base time a strong titled blitz player (one public Chess.com account, July 2026: 94 rated
 # games, 83 at 3+0 and 11 at 5+0, no increment) has left when playing move n. The first value is for move 1. From the wiki's time graph.
 REFERENCE_PACE = (
@@ -127,7 +146,7 @@ class Check:
     text: str
 
 
-def checks(clocks, side, base, inc, on_time=None):
+def checks(clocks, side, base, inc, on_time=None, *, perf="blitz"):
     """The seven checks as a list of Check, or an empty list if there is nothing to say (no moves by the player).
 
     `on_time` is "won" or "lost" if the game was decided by a flag falling (the player won or lost on time), else None. The clocks are
@@ -136,23 +155,28 @@ def checks(clocks, side, base, inc, on_time=None):
     theirs = moves_of(clocks, "black" if side == "white" else "white", base, inc)
     if not mine:
         return []
+    open_good, open_bad, fast_seconds = _thresholds(perf)
+    think_budget = _think_budget(base, inc, perf)
     out = []
 
     # 1 opening speed
     opening = mine[:OPEN_MOVES]
     spent = sum(m.spent for m in opening)
     share = spent / base
-    icon = "✓" if share <= OPEN_GOOD else "⚠" if share > OPEN_BAD else "•"
-    verdict = " — nicely quick" if share <= OPEN_GOOD else " — too slow; know your openings or play them faster" if share > OPEN_BAD else ""
+    icon = "✓" if share <= open_good else "⚠" if share > open_bad else "•"
+    verdict = " — nicely quick" if share <= open_good else " — too slow; know your openings or play them faster" if share > open_bad else ""
     out.append(Check(icon, f"Opening (your first {len(opening)} moves): {fmt_secs(spent)} = {share * 100:.0f}% of base time{verdict}"))
 
     # 2 longest thinks, and where they fell
     top = sorted((m for m in mine if m.spent > 0), key=lambda m: -m.spent)[:3]
     if top:
         text = "Longest thinks: " + ", ".join(f"{label(m.ply)} ({fmt_secs(m.spent)})" for m in top)
-        big = top[0].spent > base * BIG_THINK
+        big = top[0].spent > think_budget * BIG_THINK
         if big:
-            text += f" — {label(top[0].ply)} alone ate {top[0].spent / base * 100:.0f}% of your base time"
+            if think_budget != base:
+                text += f" — {label(top[0].ply)} alone ate {top[0].spent / think_budget * 100:.0f}% of your 40-move time budget"
+            else:
+                text += f" — {label(top[0].ply)} alone ate {top[0].spent / base * 100:.0f}% of your base time"
         out.append(Check("⚠" if big else "•", text))
         if len(mine) >= MIDDLEGAME[0]:  # a game that never got to move 15 has no middlegame window to judge
             middle = sum(1 for m in top if MIDDLEGAME[0] <= m.number <= MIDDLEGAME[1])
@@ -160,12 +184,12 @@ def checks(clocks, side, base, inc, on_time=None):
                              "Your deepest thinks fell in the middlegame (moves 15–25), where games are decided: good placement" if middle >= 2
                              else "Best practice: the longest thinks belong in the middlegame (roughly moves 15–25), not the opening or a lost ending"))
 
-    # 3 blitzed moves after the opening
-    after = [m for m in mine if m.number > POST_OPENING_FROM]
+    # 3 blitzed moves after the opening (excluding moves already in time trouble)
+    after = [m for m in mine if m.number > POST_OPENING_FROM and m.clock >= base * TROUBLE]
     if len(after) >= MIN_POST_OPENING:
-        fast = [m for m in after if m.spent < FAST_SECONDS]
+        fast = [m for m in after if m.spent < fast_seconds]
         many = len(fast) / len(after) > FAST_BAD
-        out.append(Check("⚠" if many else "✓", f"{len(fast)} of your {len(after)} post-opening moves took under {FAST_SECONDS}s"
+        out.append(Check("⚠" if many else "✓", f"{len(fast)} of your {len(after)} post-opening moves took under {fast_seconds}s"
                          + (" — moving too fast in positions that deserve thought is the classic cause of avoidable blunders" if many else "")))
 
     # 4 time trouble
@@ -231,28 +255,37 @@ def _against_opponent(mine, theirs, base, on_time=None):
     return out
 
 
-def interesting_notes(clocks, side, base, inc, moments):
+def interesting_notes(clocks, side, base, inc, moments, *, perf="blitz"):
     """Notes for the review's Interesting part that set the clock against the engine's verdict on the same move.
 
     `moments` are the game's flagged moves as analysis.Moment (ply, verdict, lost); they are the engine's word on which moves were slips.
-      - YOUR LONGEST THINK, if it took over 10% of the base time: Nate Solon's "a position where you got stuck". Says what the
+      - YOUR LONGEST THINK, if it took over 10% of the time budget: Nate Solon's "a position where you got stuck". Says what the
         engine made of the move: a slip (which kind and how much) or a move that held up.
-      - FAST SLIPS: your mistakes and blunders (not inaccuracies) played in under 5 seconds: how many, and the fastest."""
+      - FAST SLIPS: your mistakes and blunders (not inaccuracies) played under the perf's fast-move threshold: how many, and the fastest."""
     mine = moves_of(clocks, side, base, inc)
     if not mine:
         return []
+    _, _, fast_seconds = _thresholds(perf)
+    think_budget = _think_budget(base, inc, perf)
     flagged = {m.ply: m for m in moments}
     notes = []
     longest = max(mine, key=lambda m: (m.spent, -m.ply))
-    if longest.spent > base * BIG_THINK:
-        head = f"Your longest think was {label(longest.ply)} ({fmt_secs(longest.spent)}, {longest.spent / base * 100:.0f}% of your base time)"
+    if longest.spent > think_budget * BIG_THINK:
+        budget_label = "40-move time budget" if think_budget != base else "base time"
+        head = f"Your longest think was {label(longest.ply)} ({fmt_secs(longest.spent)}, {longest.spent / think_budget * 100:.0f}% of your {budget_label})"
         slip = flagged.get(longest.ply)
         notes.append(head + (f": it ended in a {slip.verdict} (−{slip.lost:.0f}%). What were you stuck on?" if slip
                              else ": the move held up, so the time was well spent. What made the position hard?"))
-    fast = [m for m in mine if m.spent < FAST_SECONDS and flagged.get(m.ply) and flagged[m.ply].verdict in ("mistake", "blunder")]
+    fast = [
+        m for m in mine
+        if m.spent < fast_seconds
+        and m.clock >= base * TROUBLE
+        and flagged.get(m.ply)
+        and flagged[m.ply].verdict in ("mistake", "blunder")
+    ]
     if fast:
         slips = sum(1 for m in mine if flagged.get(m.ply) and flagged[m.ply].verdict in ("mistake", "blunder"))
         quickest = min(fast, key=lambda m: (m.spent, m.ply))
-        notes.append(f"You played {len(fast)} of your {slips} mistakes and blunders in under {FAST_SECONDS} seconds (the quickest, {label(quickest.ply)}, "
+        notes.append(f"You played {len(fast)} of your {slips} mistakes and blunders in under {fast_seconds} seconds (the quickest, {label(quickest.ply)}, "
                      f"{fmt_secs(quickest.spent)}): slowing down at those moments is the cheapest fix.")
     return notes

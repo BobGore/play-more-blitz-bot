@@ -627,3 +627,25 @@ def test_the_database_path_can_be_set_from_the_environment(tmp_path):
     assert path_seen(PLAYMOREBLITZ_DB=str(target)) == target
     assert path_seen().name == "playmoreblitz.db"
     assert path_seen(PLAYMOREBLITZ_DB="").name == "playmoreblitz.db"  # an empty setting means "not set"
+
+
+def test_database_uses_wal_mode_and_initialises_schema_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "wal.db")
+    calls = 0
+    real_migrate = store._migrate
+
+    def counting_migrate(conn):
+        nonlocal calls
+        calls += 1
+        return real_migrate(conn)
+
+    monkeypatch.setattr(store, "_migrate", counting_migrate)
+    with store._transaction() as conn:
+        mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+    assert mode.lower() == "wal"
+    assert calls == 1
+
+    # Subsequent transactions on the same DB file skip schema/migration init.
+    store.get_player("chess.com", "alice")
+    store.active_players()
+    assert calls == 1

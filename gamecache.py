@@ -23,12 +23,14 @@ def clear():
     _locks.clear()
 
 
-async def month_games(session, site, username, month):
-    """All of a player's rated standard blitz games for `month`, oldest first."""
-    key = (site, username.lower(), month)
+async def month_games(session, site, username, month, *, perf=None):
+    """All of a player's rated standard games of `perf` for `month`, oldest first."""
+    p = settings.PERF if perf is None else perf
+    perf_kw = {"perf": perf} if perf is not None else {}
+    key = (site, username.lower(), month) if p == "blitz" else (site, username.lower(), month, p)
     async with _locks[key]:
         held = _cache.get(key, ())
-        new = await sources.month_games(session, site, username, month, after=held[-1].ended_at if held else None)
+        new = await sources.month_games(session, site, username, month, after=held[-1].ended_at if held else None, **perf_kw)
         games = held + tuple(new)
         _cache[key] = games
         _cache.move_to_end(key)

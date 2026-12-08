@@ -6,12 +6,14 @@ nothing but the page, in a temporary folder. One build runs at a time across the
 """
 
 import asyncio
+import calendar
 import json
 import os
 import re
 import sqlite3
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import settings
@@ -26,14 +28,36 @@ class BuildError(Exception):
     pass
 
 
-def games_held(site, username, month, db_path=None):
-    """(games held, analysed) for one account in one month, from the bot's database."""
+def period_title(month):
+    """Human-readable label for a blunder-map period: `YYYY-MM`, `YYYY`, or `'all'`."""
+    if month == "all":
+        return "All time"
+    if len(month) == 4 and month.isdigit():
+        return f"{month} YTD" if month == time.strftime("%Y", time.gmtime()) else month
+    y, mo = map(int, month.split("-"))
+    return f"{calendar.month_name[mo]} {y}"
+
+
+def games_held(site, username, month, db_path=None, *, perf=None):
+    """(games held, analysed) for one account in one period (`YYYY-MM`, `YYYY`, or `'all'`), from the bot's database."""
+    p = settings.PERF if perf is None else perf
     path = Path(db_path or settings.DB_PATH)
     db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    if month == "all":
+        m_sql, m_args = "", ()
+    elif len(month) == 4 and month.isdigit():
+        m_sql, m_args = " AND month LIKE ?", (f"{month}-%",)
+    else:
+        m_sql, m_args = " AND month = ?", (month,)
     try:
-        return db.execute("""SELECT count(*), coalesce(sum(status = 'done'), 0) FROM game_analysis
-                             WHERE site = ? AND month = ? AND (white_username = ? COLLATE NOCASE OR black_username = ? COLLATE NOCASE)
-                             AND status IN ('done', 'skipped')""", (site, month, username, username)).fetchone()
+        cols = {row[1] for row in db.execute("PRAGMA table_info(game_analysis)")}
+        if "perf" in cols:
+            return db.execute(f"""SELECT count(*), coalesce(sum(status = 'done'), 0) FROM game_analysis
+                                 WHERE site = ? AND perf = ?{m_sql} AND (white_username = ? COLLATE NOCASE OR black_username = ? COLLATE NOCASE)
+                                 AND status IN ('done', 'skipped')""", (site, p, *m_args, username, username)).fetchone()
+        return db.execute(f"""SELECT count(*), coalesce(sum(status = 'done'), 0) FROM game_analysis
+                             WHERE site = ?{m_sql} AND (white_username = ? COLLATE NOCASE OR black_username = ? COLLATE NOCASE)
+                             AND status IN ('done', 'skipped')""", (site, *m_args, username, username)).fetchone()
     finally:
         db.close()
 
@@ -64,8 +88,10 @@ def counting_status(now, counts_path=None):
             "oldest_waiting_seconds": None if oldest is None else max(0, now - oldest)}
 
 
-def file_name(site, username, month):
-    return re.sub(r"[^A-Za-z0-9._-]", "_", f"blundermap_{site}_{username}_{month}") + ".html"
+def file_name(site, username, month, perf=None):
+    p = settings.PERF if perf is None else perf
+    stem = f"blundermap_{site}_{username}_{month}" if p == "blitz" else f"blundermap_{site}_{p}_{username}_{month}"
+    return re.sub(r"[^A-Za-z0-9._-]", "_", stem) + ".html"
 
 
 def _low_priority():  # in the child process, before blundermap.py starts
@@ -80,8 +106,8 @@ async def build(site, username, month, *, counts_path=None, db_path=None, python
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder) / "map.html"
             args = [python or sys.executable, str(HERE / "blundermap.py"), "--botdb", str(db_path or settings.DB_PATH),
-                    "--counts", str(counts_path), "--site", site, "--user", username, "--month", month, "--out", str(out),
-                    "--summary"]
+                    "--counts", str(counts_path), "--site", site, "--user", username, "--month", month, "--perf", settings.PERF,
+                    "--out", str(out), "--summary"]
             extra = {"preexec_fn": _low_priority} if os.name == "posix" else {}
             proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                         **extra)

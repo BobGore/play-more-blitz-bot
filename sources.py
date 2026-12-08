@@ -12,6 +12,7 @@ blitz, a missing rating change) raises instead of being guessed at.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -25,6 +26,19 @@ import aiohttp
 import settings
 
 SITES = ("chess.com", "lichess")
+SUPPORTED_PERFS = {
+    "chess.com": ("blitz", "rapid"),
+    "lichess": ("blitz", "rapid", "classical"),
+}
+
+
+def _perf(perf):
+    return settings.PERF if perf is None else perf
+
+
+def supports(site, perf=None):
+    """Whether `site` has a rated category for `perf` (default: settings.PERF)."""
+    return _perf(perf) in SUPPORTED_PERFS.get(site, ())
 
 # Both sites ask for a contact address in the User-Agent so they can reach the
 # owner before blocking a misbehaving bot. It comes from the environment, not
@@ -50,6 +64,69 @@ _lichess_lock = asyncio.Lock()
 _lichess_last_export = 0.0
 _chesscom_lock = asyncio.Lock()
 log = logging.getLogger("playmoreblitz.sources")
+
+
+def _try_file_lock(handle):
+    if os.name == "nt":
+        import msvcrt
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _file_unlock(handle):
+    if os.name == "nt":
+        import msvcrt
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+@contextlib.asynccontextmanager
+async def _lichess_export_slot():
+    """Serialise Lichess game exports across all bot processes sharing the same DB folder."""
+    global _lichess_last_export
+    async with _lichess_lock:
+        lock_path = settings.DB_PATH.with_name("lichess-export.lock")
+        use_file_lock = LICHESS_EXPORT_MIN_INTERVAL > 0 and lock_path.parent.is_dir()
+        handle = None
+        if use_file_lock:
+            handle = open(lock_path, "a+")
+            while True:
+                try:
+                    _try_file_lock(handle)
+                    break
+                except OSError:
+                    await asyncio.sleep(0.25)
+        try:
+            wait = LICHESS_EXPORT_MIN_INTERVAL - (time.monotonic() - _lichess_last_export)
+            if handle is not None:
+                handle.seek(0)
+                raw = handle.read().strip()
+                try:
+                    last_wall = float(raw) if raw else 0.0
+                except ValueError:
+                    last_wall = 0.0
+                wait = max(wait, LICHESS_EXPORT_MIN_INTERVAL - (time.time() - last_wall))
+            if wait > 0:
+                await asyncio.sleep(wait)
+            yield
+        finally:
+            _lichess_last_export = time.monotonic()
+            if handle is not None:
+                try:
+                    handle.seek(0)
+                    handle.truncate()
+                    handle.write(f"{time.time():.3f}\n")
+                    handle.flush()
+                    _file_unlock(handle)
+                except OSError:
+                    pass
+                handle.close()
 
 
 class SourceError(Exception):
@@ -91,6 +168,7 @@ class Game:
     opening: str | None  # as the site names it; grouped later, in openings.py
     eco: str | None
     url: str
+    perf: str = "blitz"
 
 
 def month_bounds(month):
@@ -185,13 +263,14 @@ def _normalise_time_control(value):
     return value if "+" in value else f"{value}+0"
 
 
-def parse_chesscom_month(data, username):
-    """Rated standard blitz games from one Chess.com monthly archive, oldest first."""
+def parse_chesscom_month(data, username, *, perf=None):
+    """Rated standard games of `perf` from one Chess.com monthly archive, oldest first."""
+    p = _perf(perf)
     user = username.lower()
     games = []
     for raw in data.get("games", []):
-        if raw.get("rules") != "chess" or raw.get("time_class") != "blitz" or not raw.get("rated"):
-            continue  # bughouse and other variants show up as blitz here, so rules matters
+        if raw.get("rules") != "chess" or raw.get("time_class") != p or not raw.get("rated"):
+            continue  # bughouse and other variants show up as blitz/rapid here, so rules matters
 
         white, black = raw["white"], raw["black"]
         if white["username"].lower() == user:
@@ -218,6 +297,7 @@ def parse_chesscom_month(data, username):
                 opening=_chesscom_opening(pgn),
                 eco=_pgn_header(pgn, "ECO"),
                 url=raw.get("url", ""),
+                perf=p,
             )
         )
 
@@ -305,11 +385,12 @@ def _opponent(game, user):
     return game["black"] if game["white"]["username"].lower() == user else game["white"]
 
 
-async def _chesscom_month_from_pgn(session, username, start):
-    """One month as a JSON-like archive, from the PGN download. Rated: a blitz game where the player's rating moved
-    from their previous blitz game changed it, so it is rated. Any other (a draw between equal ratings, a win against a
+async def _chesscom_month_from_pgn(session, username, start, *, perf=None):
+    """One month as a JSON-like archive, from the PGN download. Rated: a game where the player's rating moved
+    from their previous game of the same class changed it, so it is rated. Any other (a draw between equal ratings, a win against a
     much lower rating, the first game) is looked up in the opponent's archive, which says. If that can't settle it the
     month fails, rather than guessing."""
+    p = _perf(perf)
     user = username.lower()
     url = f"https://api.chess.com/pub/player/{user}/games/{start.year}/{start.month:02d}/pgn"
     try:
@@ -320,7 +401,7 @@ async def _chesscom_month_from_pgn(session, username, start):
     games = sorted(parse_chesscom_pgn_month(text), key=lambda g: g["end_time"])
     archives, previous = {}, None
     for game in games:
-        if game["time_class"] != "blitz" or game["rules"] != "chess":
+        if game["time_class"] != p or game["rules"] != "chess":
             continue
         rating = _me(game, user)["rating"]
         if previous is not None and rating != previous:
@@ -367,8 +448,9 @@ LI_NOT_PLAYED = {"aborted", "noStart"}  # never a real game; skipped
 LI_IN_PROGRESS = {"created", "started"}
 
 
-def parse_lichess_month(body, username):
-    """Rated standard blitz games from a Lichess NDJSON export, oldest first."""
+def parse_lichess_month(body, username, *, perf=None):
+    """Rated standard games of `perf` from a Lichess NDJSON export, oldest first."""
+    p = _perf(perf)
     user = username.lower()
     games = []
     for line in body.splitlines():
@@ -380,8 +462,8 @@ def parse_lichess_month(body, username):
             raise SourceError("lichess sent something that wasn't JSON") from None
 
         game_id = raw.get("id", "?")
-        if raw.get("perf") != "blitz" or not raw.get("rated"):
-            raise UnknownResult(f"lichess game {game_id} isn't rated blitz, which I asked for")
+        if raw.get("perf") != p or not raw.get("rated"):
+            raise UnknownResult(f"lichess game {game_id} isn't rated {p}, which I asked for")
         # Thematic arenas start from a set position (variant "fromPosition") yet count as
         # rated blitz, so the blitz filter lets them through. Not standard chess: skipped.
         if raw.get("variant") != "standard":
@@ -418,7 +500,7 @@ def parse_lichess_month(body, username):
             raise SourceError(f"lichess game {game_id} has no rating change, so I can't work out the rating")
         clock = raw.get("clock")
         if not clock:
-            raise SourceError(f"lichess game {game_id} has no clock, which blitz always has")
+            raise SourceError(f"lichess game {game_id} has no clock, which {p} always has")
 
         opening = raw.get("opening") or {}
         games.append(
@@ -436,6 +518,7 @@ def parse_lichess_month(body, username):
                 opening=opening.get("name"),
                 eco=opening.get("eco"),
                 url=f"https://lichess.org/{game_id}",
+                perf=p,
             )
         )
 
@@ -481,7 +564,7 @@ def only_after(games, after):
     return games if after is None else [g for g in games if g.ended_at > after]
 
 
-def lichess_export_params(month, after=None, limit=None):
+def lichess_export_params(month, after=None, limit=None, *, perf=None):
     """Query for a Lichess export of a month, optionally only games after a watermark.
 
     `since` is only a hint about what to transfer, not an exact cut. Probed on
@@ -489,6 +572,7 @@ def lichess_export_params(month, after=None, limit=None):
     granularity, so a game whose last move is at the watermark comes back again.
     The exact cut (strictly after the watermark) is done by only_after().
     """
+    p = _perf(perf)
     start, end = month_bounds(month)
     since = int(start.timestamp() * 1000)
     if after is not None:
@@ -496,7 +580,7 @@ def lichess_export_params(month, after=None, limit=None):
     params = {
         "since": since,
         "until": int(end.timestamp() * 1000),
-        "perfType": "blitz",
+        "perfType": p,
         "rated": "true",
         "opening": "true",
         "sort": "dateAsc",
@@ -506,8 +590,8 @@ def lichess_export_params(month, after=None, limit=None):
     return params
 
 
-async def month_games(session, site, username, month, *, after=None, limit=None):
-    """Rated standard blitz games in a "YYYY-MM" UTC month, oldest first. Empty if none.
+async def month_games(session, site, username, month, *, after=None, limit=None, perf=None):
+    """Rated standard games of `perf` in a "YYYY-MM" UTC month, oldest first. Empty if none.
 
     With `after` (an aware UTC datetime, the end of the last game already counted)
     only games that ended strictly later are returned. Lichess is asked only for
@@ -518,10 +602,13 @@ async def month_games(session, site, username, month, *, after=None, limit=None)
     With `limit`, only that many of the oldest games are returned. On Lichess that
     is asked of the site, so a busy month isn't downloaded to read one game.
     """
+    p = _perf(perf)
     check_username(username)
     start, _ = month_bounds(month)
 
     if site == "chess.com":
+        if not supports(site, p):
+            raise SourceError(f"chess.com doesn't have a {p} rating")
         url = f"https://api.chess.com/pub/player/{username.lower()}/games/{start.year}/{start.month:02d}"
         async with _chesscom_lock:
             try:
@@ -533,47 +620,46 @@ async def month_games(session, site, username, month, *, after=None, limit=None)
             # while the same month's PGN download works: read that instead. An account that really is gone still says
             # "no account" (the profile raises NoSuchUser).
             await account_name(session, site, username)
-            data = await _chesscom_month_from_pgn(session, username, start)
+            data = await _chesscom_month_from_pgn(session, username, start, perf=p)
         else:
             data = _json(site, text)
-        games = only_after(parse_chesscom_month(data, username), after)
+        games = only_after(parse_chesscom_month(data, username, perf=p), after)
         return games[:limit] if limit is not None else games
 
     if site == "lichess":
-        global _lichess_last_export
+        if not supports(site, p):
+            raise SourceError(f"lichess doesn't have a {p} rating")
         url = f"https://lichess.org/api/games/user/{username}"
-        params = lichess_export_params(month, after, limit)
-        async with _lichess_lock:
-            wait = LICHESS_EXPORT_MIN_INTERVAL - (time.monotonic() - _lichess_last_export)
-            if wait > 0:
-                await asyncio.sleep(wait)
+        params = lichess_export_params(month, after, limit, perf=p)
+        async with _lichess_export_slot():
             try:
                 text = await _get(session, site, url, username, timeout=MONTH_TIMEOUT, params=params, ndjson=True)
             except NoSuchUser:
                 text = None
-            finally:
-                _lichess_last_export = time.monotonic()
         if text is None:
             # Lichess answers the games export with a bare 404 for an account that exists when it won't serve
             # the request (from 10 Nov 2026, any app without a token): say so, and keep "no account" for one
             # that really is gone (the profile raises NoSuchUser).
             await account_name(session, site, username)
             raise SourceError(LICHESS_EXPORT_REFUSED)
-        return only_after(parse_lichess_month(text, username), after)
+        return only_after(parse_lichess_month(text, username, perf=p), after)
 
     raise ValueError(f"unknown site {site!r}")
 
 
-async def current_rating(session, site, username):
-    """The player's current blitz rating. Raises NoSuchUser or NoRating."""
+async def current_rating(session, site, username, *, perf=None):
+    """The player's current rating for `perf`. Raises NoSuchUser or NoRating."""
+    p = _perf(perf)
     check_username(username)
     if site == "chess.com":
+        if not supports(site, p):
+            raise NoRating(f"chess.com doesn't have a {p} rating")
         url = f"https://api.chess.com/pub/player/{username.lower()}/stats"
         async with _chesscom_lock:
             text = await _get(session, site, url, username, timeout=REQUEST_TIMEOUT)
-        entry = _json(site, text).get("chess_blitz")
+        entry = _json(site, text).get(f"chess_{p}")
         if not entry or "last" not in entry:
-            raise NoRating(f"'{username}' has no rated chess.com blitz games")
+            raise NoRating(f"'{username}' has no rated chess.com {p} games")
         return entry["last"]["rating"]
 
     if site == "lichess":
@@ -583,10 +669,10 @@ async def current_rating(session, site, username):
         data = _json(site, text)
         if data.get("disabled"):
             raise NoRating(f"lichess account '{username}' is closed")
-        perf = data.get("perfs", {}).get("blitz")
-        if not perf or not perf.get("games"):
-            raise NoRating(f"'{username}' has no rated lichess blitz games")
-        return perf["rating"]
+        perf_data = data.get("perfs", {}).get(p)
+        if not perf_data or not perf_data.get("games"):
+            raise NoRating(f"'{username}' has no rated lichess {p} games")
+        return perf_data["rating"]
 
     raise ValueError(f"unknown site {site!r}")
 
@@ -616,8 +702,8 @@ async def account_name(session, site, username):
     return shown if shown.lower() == username.lower() else username
 
 
-async def start_rating(session, site, username, month):
-    """The blitz rating the player held at the start of `month`, per the brief.
+async def start_rating(session, site, username, month, *, perf=None):
+    """The rating for `perf` the player held at the start of `month`, per the brief.
 
     Also proves the account exists: an unknown user raises NoSuchUser.
 
@@ -631,15 +717,19 @@ async def start_rating(session, site, username, month):
     month's first game (one game is fetched, not the month), or the current
     rating if there isn't one.
     """
+    p = _perf(perf)
+    perf_kw = {"perf": perf} if perf is not None else {}
     if site == "chess.com":
-        last_month = await month_games(session, site, username, previous_month(month))
+        if not supports(site, p):
+            raise NoRating(f"chess.com doesn't have a {p} rating")
+        last_month = await month_games(session, site, username, previous_month(month), **perf_kw)
         if last_month:
             return last_month[-1].rating_after
     elif site == "lichess":
-        first = await month_games(session, site, username, month, limit=1)
+        first = await month_games(session, site, username, month, limit=1, **perf_kw)
         if first:
             return first[0].rating_before
     else:
         raise ValueError(f"unknown site {site!r}")
 
-    return await current_rating(session, site, username)
+    return await current_rating(session, site, username, **perf_kw)

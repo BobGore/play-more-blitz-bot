@@ -45,7 +45,8 @@ _MONTH = re.compile(r"^[0-9]{4}-[0-9]{2}$")
 # --- settings -----------------------------------------------------------------------------------------------------
 
 SETTING_NAMES = ("GATEWAY_TARGET", "GATEWAY_KEY", "STOCKFISH_PATH", "ENGINE_THREADS", "ENGINE_HASH_MB", "NODES_PER_POSITION",
-                 "RECHECK_NODES", "SECONDS_PER_POSITION_LIMIT", "BATCH_SIZE", "IDLE_SLEEP_SECONDS", "MIN_PLIES",
+                 "RECHECK_NODES", "RAPID_NODES_PER_POSITION", "RAPID_RECHECK_NODES", "CLASSICAL_NODES_PER_POSITION",
+                 "CLASSICAL_RECHECK_NODES", "SECONDS_PER_POSITION_LIMIT", "BATCH_SIZE", "IDLE_SLEEP_SECONDS", "MIN_PLIES",
                  "LICHESS_MIN_INTERVAL_SECONDS", "REQUEST_TIMEOUT_SECONDS", "CONTACT", "GATEWAY_KNOWN_HOSTS", "LOG_FILE")
 
 
@@ -59,6 +60,10 @@ class Config:
     nodes: int = 200_000
     recheck_nodes: int = 3_000_000  # fishnet's own classical-game budget (see HOW_IT_WORKS.md): the deeper look for a
     # moment whose win% swing lands close to a threshold (analysis.is_borderline). 0 switches the re-check off.
+    rapid_nodes: int = 0            # 0 = use `nodes`
+    rapid_recheck_nodes: int = 0    # 0 = use `recheck_nodes`
+    classical_nodes: int = 0        # 0 = use `nodes`
+    classical_recheck_nodes: int = 0  # 0 = use `recheck_nodes`
     position_seconds: float = 60.0
     batch_size: int = 20
     idle_sleep: float = 300.0
@@ -103,6 +108,10 @@ def load_config(env):
         engine_hash_mb=_number(env, "ENGINE_HASH_MB", 512, int, 16),
         nodes=_number(env, "NODES_PER_POSITION", 200_000, int, 1000),
         recheck_nodes=_number(env, "RECHECK_NODES", 3_000_000, int, 0),
+        rapid_nodes=_number(env, "RAPID_NODES_PER_POSITION", 0, int, 0),
+        rapid_recheck_nodes=_number(env, "RAPID_RECHECK_NODES", 0, int, 0),
+        classical_nodes=_number(env, "CLASSICAL_NODES_PER_POSITION", 0, int, 0),
+        classical_recheck_nodes=_number(env, "CLASSICAL_RECHECK_NODES", 0, int, 0),
         position_seconds=_number(env, "SECONDS_PER_POSITION_LIMIT", 60.0, float, 1.0),
         batch_size=_number(env, "BATCH_SIZE", 20, int, 1),
         idle_sleep=_number(env, "IDLE_SLEEP_SECONDS", 300.0, float, 1.0),
@@ -466,6 +475,15 @@ def _read(parse, raw, min_plies):
         return why
 
 
+def budget_for(config, perf):
+    """(nodes, recheck_nodes) for a game's `perf` ('blitz', 'rapid', 'classical')."""
+    if perf == "rapid":
+        return (config.rapid_nodes or config.nodes), (config.rapid_recheck_nodes or config.recheck_nodes)
+    if perf == "classical":
+        return (config.classical_nodes or config.nodes), (config.classical_recheck_nodes or config.recheck_nodes)
+    return config.nodes, config.recheck_nodes
+
+
 def process_batch(jobs, http, engine, config):
     """Analyse a batch. Returns (results, releases): results for `submit`, releases for `release`."""
     results, releases = [], []
@@ -494,9 +512,11 @@ def process_batch(jobs, http, engine, config):
             continue
         started = time.monotonic()
         try:
-            run = analyse_moves(engine.evaluate, data.moves)
-            results.append(make_result(job, data, run, engine.name, config.nodes, engine, config.recheck_nodes))
-            log.info("analysed %s %s (%d plies) in %.1f s", job["site"], job["game_id"], len(data.moves), time.monotonic() - started)
+            nodes, recheck = budget_for(config, job.get("perf", "blitz"))
+            eval_fn = engine.evaluate if nodes == config.nodes else (lambda b, t, n=nodes: engine.evaluate(b, t, nodes=n))
+            run = analyse_moves(eval_fn, data.moves)
+            results.append(make_result(job, data, run, engine.name, nodes, engine, recheck))
+            log.info("analysed %s %s (%d plies, %s) in %.1f s", job["site"], job["game_id"], len(data.moves), job.get("perf", "blitz"), time.monotonic() - started)
         except Exception as why:  # one bad game or a dead engine must not lose the rest of the batch
             log.exception("could not analyse %s %s", job["site"], job["game_id"])
             give_back(job, error=f"{type(why).__name__}: {why}")

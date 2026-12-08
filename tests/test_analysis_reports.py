@@ -121,3 +121,35 @@ def test_a_game_between_two_members_counts_for_each_from_their_own_side():
     analysed(spec(1, "alice_example", "bob_example"), white=side(accuracy=90.0), black=side(accuracy=40.0))
     assert reports.month_summary("lichess", "alice_example", MONTH).accuracy == pytest.approx(90.0)
     assert reports.month_summary("lichess", "bob_example", MONTH).accuracy == pytest.approx(40.0)
+
+
+def test_best_games_excludes_timeouts_and_short_games_and_steps_down_by_1_percent():
+    import render_analysis
+    import store
+
+    register("alice_example")
+    # Timeout win at 95/95 -> must be excluded
+    analysed(spec(1, "alice_example", "opp1", result="white", ending="timeout"), white=side(accuracy=95.0), black=side(accuracy=95.0), plies=60)
+    # Too short (20 plies) at 96/96 -> must be excluded
+    analysed(spec(2, "alice_example", "opp2", result="white", ending="resigned"), white=side(accuracy=96.0), black=side(accuracy=96.0), plies=20)
+    # Loss at 92/94 -> must be excluded (not a win)
+    analysed(spec(3, "alice_example", "opp3", result="black", ending="resigned"), white=side(accuracy=92.0), black=side(accuracy=94.0), plies=60)
+    # Qualifying non-timeout win at 88.5 / 87.2 -> triggers step-down to 87%
+    analysed(spec(4, "alice_example", "opp4", result="white", ending="checkmated"), white=side(accuracy=88.5), black=side(accuracy=87.2), plies=70)
+
+    threshold, games = reports.best_games(MONTH)
+    assert threshold == 87
+    assert [g["game_id"] for g in games] == ["00000004"]
+
+    text = render_analysis.render_best_games(MONTH, threshold, games)
+    assert "timeouts excluded" in text
+    assert "expanded down to **87%+ / 87%+**" in text
+    assert "alice_example" in text and "opp4" in text and "checkmated" in text
+
+    # Adding a 91/90.5 win stops at 90% instead of stepping down
+    analysed(spec(5, "opp5", "alice_example", result="black", ending="resigned"), white=side(accuracy=90.5), black=side(accuracy=91.0), plies=80)
+    threshold2, games2 = reports.best_games(MONTH)
+    assert threshold2 == 90
+    assert [g["game_id"] for g in games2] == ["00000005"]
+    text2 = render_analysis.render_best_games(MONTH, threshold2, games2)
+    assert "Both sides ≥ **90%**" in text2

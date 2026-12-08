@@ -6,29 +6,36 @@ A player's own side of a game is whichever side carries their username (matched 
 from dataclasses import dataclass
 
 import analysis_queue as q
+import settings
 import store
+
+
+def _perf(perf):
+    return settings.PERF if perf is None else perf
 
 
 def _side(row, username):
     return "white" if row["white_username"].lower() == username.lower() else "black"
 
 
-def player_games(site, username, limit=1, offset=0):
+def player_games(site, username, limit=1, offset=0, *, perf=None):
     """The player's most recent analysed games, newest first: each a dict of the table's row plus `side`, the colour
     the player had."""
+    p = _perf(perf)
     with store.transaction() as conn:
         rows = conn.execute(
-            "SELECT * FROM game_analysis WHERE site = ? AND status = ? AND (white_username = ? OR black_username = ?) "
-            "ORDER BY ended_at DESC, game_id LIMIT ? OFFSET ?", (site, q.DONE, username, username, max(0, limit), max(0, offset))).fetchall()
+            "SELECT * FROM game_analysis WHERE site = ? AND perf = ? AND status = ? AND (white_username = ? OR black_username = ?) "
+            "ORDER BY ended_at DESC, game_id LIMIT ? OFFSET ?", (site, p, q.DONE, username, username, max(0, limit), max(0, offset))).fetchall()
     return [{**dict(r), "side": _side(r, username)} for r in rows]
 
 
-def waiting_count(site, username):
+def waiting_count(site, username, *, perf=None):
     """How many of the player's games are waiting to be analysed (queued, or with the worker right now)."""
+    p = _perf(perf)
     with store.transaction() as conn:
         return conn.execute(
-            "SELECT COUNT(*) FROM game_analysis WHERE site = ? AND status IN (?, ?) AND (white_username = ? OR black_username = ?)",
-            (site, q.PENDING, q.CLAIMED, username, username)).fetchone()[0]
+            "SELECT COUNT(*) FROM game_analysis WHERE site = ? AND perf = ? AND status IN (?, ?) AND (white_username = ? OR black_username = ?)",
+            (site, p, q.PENDING, q.CLAIMED, username, username)).fetchone()[0]
 
 
 @dataclass(frozen=True)
@@ -54,12 +61,13 @@ def _mean(values):
     return sum(values) / len(values) if values else None
 
 
-def month_summary(site, username, month):
+def month_summary(site, username, month, *, perf=None):
     """The analysis of one player's month: what became of their games and the averages of their own side."""
+    p = _perf(perf)
     with store.transaction() as conn:
         rows = [dict(r) for r in conn.execute(
-            "SELECT * FROM game_analysis WHERE site = ? AND month = ? AND (white_username = ? OR black_username = ?)",
-            (site, month, username, username))]
+            "SELECT * FROM game_analysis WHERE site = ? AND perf = ? AND month = ? AND (white_username = ? OR black_username = ?)",
+            (site, p, month, username, username))]
     done = [r for r in rows if r["status"] == q.DONE]
 
     def own(r, name):
@@ -78,15 +86,65 @@ def month_summary(site, username, month):
         acpl=average("acpl"), inaccuracies=average("inaccuracies"), mistakes=average("mistakes"), blunders=average("blunders"))
 
 
-def monthly_accuracy(site, username):
+def monthly_accuracy(site, username, *, perf=None):
     """{month: (games analysed, average accuracy of the player's own side)} for every month with an analysed game."""
+    p = _perf(perf)
     with store.transaction() as conn:
         rows = [dict(r) for r in conn.execute(
-            "SELECT month, white_username, white_accuracy, black_accuracy FROM game_analysis WHERE site = ? AND status = ? "
-            "AND (white_username = ? OR black_username = ?)", (site, q.DONE, username, username))]
+            "SELECT month, white_username, white_accuracy, black_accuracy FROM game_analysis WHERE site = ? AND perf = ? AND status = ? "
+            "AND (white_username = ? OR black_username = ?)", (site, p, q.DONE, username, username))]
     by_month = {}
     for r in rows:
         own = r["white_accuracy"] if r["white_username"].lower() == username.lower() else r["black_accuracy"]
         if own is not None:
             by_month.setdefault(r["month"], []).append(own)
     return {month: (len(values), sum(values) / len(values)) for month, values in by_month.items()}
+
+
+def best_games(month, *, start_threshold=90, min_threshold=50, min_plies=40, limit=5, perf=None):
+    """Highest-accuracy wins by active registered players in `month` (timeouts excluded, at least `min_plies` plies).
+
+    Starts requiring both player and opponent accuracy >= `start_threshold` (90%), and drops the threshold by 1%
+    until at least one game qualifies (down to `min_threshold`). Returns `(threshold, games)` where `threshold` is
+    None if no game qualifies.
+    """
+    p = _perf(perf)
+    with store.transaction() as conn:
+        rows = conn.execute(
+            "SELECT g.site, g.game_id, g.plies, g.ending, g.result, "
+            "       g.white_username, g.black_username, g.white_accuracy, g.black_accuracy, "
+            "       p.username AS player "
+            "FROM game_analysis g "
+            "JOIN players p ON p.site = g.site AND p.active = 1 "
+            "  AND ((lower(g.white_username) = lower(p.username) AND g.result = 'white') "
+            "    OR (lower(g.black_username) = lower(p.username) AND g.result = 'black')) "
+            "WHERE g.status = ? AND g.perf = ? AND g.month = ? "
+            "  AND g.plies >= ? "
+            "  AND COALESCE(lower(g.ending), '') != 'timeout' "
+            "  AND g.white_accuracy IS NOT NULL AND g.black_accuracy IS NOT NULL",
+            (q.DONE, p, month, min_plies),
+        ).fetchall()
+
+    candidates = []
+    for r in rows:
+        is_white = r["white_username"].lower() == r["player"].lower()
+        player_acc = r["white_accuracy"] if is_white else r["black_accuracy"]
+        opp_acc = r["black_accuracy"] if is_white else r["white_accuracy"]
+        opponent = r["black_username"] if is_white else r["white_username"]
+        candidates.append({
+            "site": r["site"],
+            "game_id": r["game_id"],
+            "player": r["player"],
+            "opponent": opponent,
+            "plies": r["plies"],
+            "ending": r["ending"] or "",
+            "player_acc": player_acc,
+            "opp_acc": opp_acc,
+        })
+
+    for threshold in range(start_threshold, min_threshold - 1, -1):
+        matches = [g for g in candidates if g["player_acc"] >= threshold and g["opp_acc"] >= threshold]
+        if matches:
+            matches.sort(key=lambda g: (-(g["player_acc"] + g["opp_acc"]), -min(g["player_acc"], g["opp_acc"]), -g["plies"], g["game_id"]))
+            return threshold, matches[:limit]
+    return None, []

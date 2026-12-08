@@ -17,6 +17,7 @@ import game_records
 import monthargs
 import render_analysis
 import render_obit
+import settings
 import store
 from openings import opening_family
 
@@ -68,10 +69,11 @@ def describe(period):
     return datetime.strptime(period.month, "%Y-%m").strftime("%B %Y")
 
 
-def games_for(site, username, period):
+def games_for(site, username, period, *, perf=None):
     """The game_analysis rows (dicts) `username` played on `site` in the period, oldest first."""
-    query = "SELECT * FROM game_analysis WHERE site = ? AND (white_username = ? OR black_username = ?)"
-    args = [site, username, username]
+    p = settings.PERF if perf is None else perf
+    query = "SELECT * FROM game_analysis WHERE site = ? AND perf = ? AND (white_username = ? OR black_username = ?)"
+    args = [site, p, username, username]
     if period.kind == "month":
         query += " AND month = ?"
         args.append(period.month)

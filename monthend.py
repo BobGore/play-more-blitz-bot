@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 import aiohttp
 
 import analysis_feed
+import settings
 import sources
 import store
 
@@ -56,18 +57,20 @@ def _finals(player, row, games):
     }
 
 
-async def close_month(session, month, *, now=None):
+async def close_month(session, month, *, now=None, perf=None):
     """Close `month`, all or nothing. Fetches every active player's whole month one at
     a time; only if none fails, writes the final rows and opens the next month."""
     now = now or datetime.now(timezone.utc)
-    players = await asyncio.to_thread(store.open_players, month)
+    p = settings.PERF if perf is None else perf
+    perf_kw = {"perf": perf} if perf is not None else {}
+    players = [pl for pl in await asyncio.to_thread(store.open_players, month, perf=p) if sources.supports(pl.site, p)]
     finals, failures = [], []
     fetched = []  # (player, games), queued for analysis once the month has been closed
 
     for player in players:
         try:
-            row = await asyncio.to_thread(store.month_row, player.site, player.username, month)
-            games = await sources.month_games(session, player.site, player.username, month)
+            row = await asyncio.to_thread(store.month_row, player.site, player.username, month, perf=p)
+            games = await sources.month_games(session, player.site, player.username, month, **perf_kw)
             finals.append(_finals(player, row, games))
             fetched.append((player, games))
         except sources.SourceError as exc:
@@ -81,9 +84,9 @@ async def close_month(session, month, *, now=None):
         last_failures[month] = tuple(failures)
         return CloseResult(month, False, 0, tuple(failures))
 
-    closed = await asyncio.to_thread(store.close_month, month, sources.next_month(month), finals, now.isoformat())
+    closed = await asyncio.to_thread(store.close_month, month, sources.next_month(month), finals, now.isoformat(), perf=p)
     last_failures.pop(month, None)
-    log.info("closed %s for %d players", month, closed)
+    log.info("closed %s (%s) for %d players", month, p, closed)
     for player, games in fetched:  # every game of the month is offered again, so any the refresher missed get queued
         await analysis_feed.feed(player.site, player.username, games, now)
     return CloseResult(month, True, closed, ())

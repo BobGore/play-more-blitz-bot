@@ -67,22 +67,23 @@ def queue_games(games, now):
             if conn.execute("SELECT 1 FROM game_analysis WHERE site = ? AND game_id = ?", (g["site"], g["game_id"])).fetchone():
                 outcome[ALREADY_QUEUED] += 1
                 continue
+            perf = g.get("perf") or settings.PERF
             tiers = []
             for username in members:
                 played = conn.execute(
-                    "SELECT COUNT(*) FROM game_analysis WHERE site = ? AND month = ? AND (white_username = ? OR black_username = ?)",
-                    (g["site"], g["month"], username, username)).fetchone()[0]
+                    "SELECT COUNT(*) FROM game_analysis WHERE site = ? AND perf = ? AND month = ? AND (white_username = ? OR black_username = ?)",
+                    (g["site"], perf, g["month"], username, username)).fetchone()[0]
                 tiers.append(_tier(played + 1))
             tier = min(tiers)
             status, reason, priority = (SKIPPED, OVER_MONTHLY_LIMIT, LOW) if tier == 2 else (PENDING, None, tier)
             conn.execute(
                 """
-                INSERT INTO game_analysis (site, game_id, month, ended_at, time_control, result, ending, opening_site, eco_site,
+                INSERT INTO game_analysis (site, game_id, perf, month, ended_at, time_control, result, ending, opening_site, eco_site,
                     white_username, black_username, white_rating, black_rating, white_rating_change, black_rating_change,
                     status, skip_reason, priority, queued_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (g["site"], g["game_id"], g["month"], g["ended_at"], g.get("time_control"), g["result"], g.get("ending"),
+                (g["site"], g["game_id"], perf, g["month"], g["ended_at"], g.get("time_control"), g["result"], g.get("ending"),
                  g.get("opening_site"), g.get("eco_site"), g["white_username"], g["black_username"], g.get("white_rating"),
                  g.get("black_rating"), g.get("white_rating_change"), g.get("black_rating_change"), status, reason, priority, now))
             outcome[OVER_LIMIT if tier == 2 else QUEUED_LOW if tier == 1 else QUEUED] += 1
@@ -115,20 +116,21 @@ def claim(worker, limit, now, rerun_below=None):
                      (PENDING, CLAIMED, expired))
         lowest = NORMAL if worker in settings.ANALYSIS_SLOW_WORKERS else URGENT
         rows = conn.execute(
-            "SELECT site, game_id, month, ended_at, white_username, black_username, attempts, priority FROM game_analysis "
+            "SELECT site, game_id, perf, month, ended_at, white_username, black_username, attempts, priority FROM game_analysis "
             "WHERE status = ? AND priority >= ? ORDER BY priority, ended_at DESC, game_id LIMIT ?",
             (PENDING, lowest, max(0, limit))).fetchall()
         if rows and rows[0]["priority"] == URGENT:  # a member is waiting for this one: it goes alone, so it comes back in seconds
             rows = rows[:1]
         elif rerun_below is not None and len(rows) < limit:
             rows += conn.execute(
-                "SELECT site, game_id, month, ended_at, white_username, black_username, attempts FROM game_analysis "
+                "SELECT site, game_id, perf, month, ended_at, white_username, black_username, attempts FROM game_analysis "
                 "WHERE status = ? AND (method_version IS NULL OR method_version < ?) ORDER BY ended_at DESC, game_id LIMIT ?",
                 (DONE, rerun_below, limit - len(rows))).fetchall()
         for r in rows:
             conn.execute("UPDATE game_analysis SET status = ?, claimed_by = ?, claimed_at = ?, attempts = attempts + 1 "
                          "WHERE site = ? AND game_id = ?", (CLAIMED, worker, now, r["site"], r["game_id"]))
-    return [{**{k: r[k] for k in r.keys() if k != "priority"}, "attempts": r["attempts"] + 1} for r in rows]
+    return [{**{k: r[k] for k in r.keys() if k not in ("priority", "perf")},
+             **({"perf": r["perf"]} if r["perf"] != "blitz" else {}), "attempts": r["attempts"] + 1} for r in rows]
 
 
 _SIDE_FIELDS = ("accuracy", "acc_opening", "acc_middle", "acc_end", "inaccuracies", "mistakes", "blunders", "acpl")

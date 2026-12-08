@@ -10,6 +10,7 @@ import settings
 
 MAX_MESSAGE = 1900  # Discord's limit is 2000; leave room for the code fences.
 MAX_NAME = 20  # longer names are cut with an ellipsis so one long name can't widen every row
+MAX_DISCORD = 14  # compact Discord display name column when SHOW_DISCORD_NAME is on
 SITE_CODES = {"chess.com": "CC", "lichess": "LI"}
 
 
@@ -33,6 +34,12 @@ def month_title(month):
 
 def _name(username):
     return username if len(username) <= MAX_NAME else username[: MAX_NAME - 1] + "…"
+
+
+def _discord(name):
+    if not name:
+        return "-"
+    return name if len(name) <= MAX_DISCORD else name[: MAX_DISCORD - 1] + "…"
 
 
 def _flag(row):
@@ -86,12 +93,21 @@ def render_results(rows, month, now, target, signups=(), final=False):
     month after this one, listed under the table. With `final` it is the closed
     month's table: titled "final", with "Final results" in place of how fresh it is.
     """
+    if settings.HIDE_ZERO_GAMES:
+        rows = [r for r in rows if r.games > 0]
     rows = sorted(rows, key=_sort_key)
-    title = f"**{month_title(month)} {'final' if final else 'so far'}**"
+    perf_label = f" {settings.PERF.capitalize()}" if settings.PERF != "blitz" else ""
+    title = f"**{month_title(month)}{perf_label} {'final' if final else 'so far'}**"
     if not rows:
+        if settings.HIDE_ZERO_GAMES:
+            return [f"{title}\nNo {settings.PERF} games played yet."]
         return [f"{title}\nNobody is registered yet. Use `!add <username> <site>`."]
 
+    show_discord = settings.SHOW_DISCORD_NAME
+    show_challenge = target > 0
     name_w = max(len("Player"), *(len(_name(r.username)) for r in rows))
+    discords = [_discord(r.discord_name) for r in rows] if show_discord else []
+    discord_w = max(len("Discord"), *map(len, discords)) if show_discord else 0
     games = [str(r.games) if _counted(r) else "-" for r in rows]
     record = [f"{r.wins}-{r.draws}-{r.losses}" if _counted(r) else "-" for r in rows]
     ratings = [str(r.end_rating) if _counted(r) else "-" for r in rows]
@@ -102,21 +118,65 @@ def render_results(rows, month, now, target, signups=(), final=False):
     gain_w = max(len("Gain"), *map(len, gains))
     rank_w = len(str(len(rows)))
 
+    disc_hdr = f"  {'Discord':<{discord_w}}" if show_discord else ""
+    chal_hdr = "  Challenge" if show_challenge else ""
     header = (
-        f"  {'#':>{rank_w}}  {'Player':<{name_w}}  Site  {'Gm':>{games_w}}  {'W-D-L':>{record_w}}  {'Rating':>{rating_w}}  {'Gain':>{gain_w}}  Challenge"
+        f"  {'#':>{rank_w}}  {'Player':<{name_w}}{disc_hdr}  Site  {'Gm':>{games_w}}  {'W-D-L':>{record_w}}  {'Rating':>{rating_w}}  {'Gain':>{gain_w}}{chal_hdr}"
     )
     rule = "-" * len(header)
     lines = []
     for i, row in enumerate(rows):
+        disc_col = f"  {discords[i]:<{discord_w}}" if show_discord else ""
+        chal_col = f"  {_challenge(row, target)}" if show_challenge else ""
         lines.append(
-            f"{_flag(row)} {i + 1:>{rank_w}}  {_name(row.username):<{name_w}}  {SITE_CODES.get(row.site, row.site):<4}"
-            f"  {games[i]:>{games_w}}  {record[i]:>{record_w}}  {ratings[i]:>{rating_w}}  {gains[i]:>{gain_w}}  {_challenge(row, target)}".rstrip()
+            f"{_flag(row)} {i + 1:>{rank_w}}  {_name(row.username):<{name_w}}{disc_col}  {SITE_CODES.get(row.site, row.site):<4}"
+            f"  {games[i]:>{games_w}}  {record[i]:>{record_w}}  {ratings[i]:>{rating_w}}  {gains[i]:>{gain_w}}{chal_col}".rstrip()
         )
 
     footer = _footer(rows, now, final)
-    if signups:
+    if signups and show_challenge:
         footer += _signup_lines(_next_month_title(month), signups)
     return _split(title, header, rule, lines, footer)
+
+
+def render_top_gainers(rows, month, min_games=None, limit=3, final=False):
+    """The top `limit` rating gainers for a month (or 4-digit year YTD) among players with strictly more than `min_games` games."""
+    if min_games is None:
+        min_games = settings.MIN_GAINER_GAMES
+    perf_tag = f" {settings.PERF.capitalize()}" if settings.PERF != "blitz" else ""
+    if len(month) == 4 and month.isdigit():
+        label = f"{month}{perf_tag} year-to-date"
+    else:
+        suffix = " (final)" if final else ""
+        label = f"{month_title(month)}{perf_tag}{suffix}"
+    title = f"**{label} top rating gainers** (>{min_games} games)"
+    eligible = [
+        r for r in rows
+        if _counted(r) and r.games > min_games and r.start_rating is not None and r.end_rating is not None
+    ]
+    if not eligible:
+        return f"{title}\nNobody has played more than {min_games} games yet."
+
+    eligible.sort(key=lambda r: (-(r.end_rating - r.start_rating), -r.games, r.username.lower()))
+    top = eligible[:limit]
+
+    name_w = max(len("Player"), *(len(_name(r.username)) for r in top))
+    games = [str(r.games) for r in top]
+    ratings = [f"{r.start_rating} -> {r.end_rating}" for r in top]
+    gains = [_gain(r) for r in top]
+    games_w = max(len("Gm"), *map(len, games))
+    rating_w = max(len("Rating"), *map(len, ratings))
+    gain_w = max(len("Gain"), *map(len, gains))
+
+    header = f"#  {'Player':<{name_w}}  Site  {'Gm':>{games_w}}  {'Rating':<{rating_w}}  {'Gain':>{gain_w}}"
+    rule = "-" * len(header)
+    lines = [
+        f"{i + 1}  {_name(r.username):<{name_w}}  {SITE_CODES.get(r.site, r.site):<4}"
+        f"  {games[i]:>{games_w}}  {ratings[i]:<{rating_w}}  {gains[i]:>{gain_w}}"
+        for i, r in enumerate(top)
+    ]
+    body = "\n".join([header, rule, *lines])
+    return f"{title}\n```\n{body}\n```\nCC = Chess.com, LI = Lichess"
 
 
 def _signup_lines(month_title_, names, width=100):
@@ -389,20 +449,23 @@ def render_history(username, site, rows, target, accuracy=None, current=None):
     rating = [f"{r['start_rating']}→{r['end_rating']}" for r in rows]
     net = [_signed(r["end_rating"] - r["start_rating"]) for r in rows]
     acc = [_pct_whole(accuracy[r["month"]][1]) if r["month"] in accuracy else "-" for r in rows]
+    show_challenge = target > 0
     challenge = []
     for r in rows:
-        if not r["in_100gob"]:
+        if not show_challenge or not r["in_100gob"]:
             challenge.append("")
         else:
             challenge.append("✅" if r["games"] >= target else f"{r['games']}/{target}")
     widths = [max(len(head), *map(len, column)) for head, column in
               (("Month", labels), ("Gm", games), ("W-D-L", record), ("Rating", rating), ("Net", net), ("Acc", acc))]
+    chal_hdr = "  100GOB" if show_challenge else ""
     header = (f"{'Month':<{widths[0]}}  {'Gm':>{widths[1]}}  {'W-D-L':>{widths[2]}}  {'Rating':>{widths[3]}}  "
-              f"{'Net':>{widths[4]}}  {'Acc':>{widths[5]}}  100GOB")
+              f"{'Net':>{widths[4]}}  {'Acc':>{widths[5]}}{chal_hdr}")
     lines = [header]
     for i in range(len(rows)):
+        chal_col = f"  {challenge[i]}" if show_challenge else ""
         lines.append((f"{labels[i]:<{widths[0]}}  {games[i]:>{widths[1]}}  {record[i]:>{widths[2]}}  {rating[i]:>{widths[3]}}  "
-                      f"{net[i]:>{widths[4]}}  {acc[i]:>{widths[5]}}  {challenge[i]}").rstrip())
+                      f"{net[i]:>{widths[4]}}  {acc[i]:>{widths[5]}}{chal_col}").rstrip())
     note = "\n* still open: the month so far" if any(r["month"] == current for r in rows) else ""
     parts = _table_parts(title, lines)
     parts[-1] += note

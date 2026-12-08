@@ -304,3 +304,32 @@ def test_a_wide_rating_or_a_long_month_still_lines_up():
     lines = table_lines(render_rows(rows)[0])
     ends = {len(line) for line in lines}
     assert len(ends) == 1
+
+
+def test_render_top_gainers_picks_top_3_with_more_than_20_games():
+    rows = [
+        row("too_few", games=20, start=1000, end=1200),  # exactly 20: excluded (>20 required)
+        row("first", games=32, start=728, end=822),      # +94
+        row("second", games=570, start=2074, end=2153),  # +79
+        row("third", games=60, start=1287, end=1347),    # +60 (more games beats tie)
+        row("fourth", games=28, start=1445, end=1505),   # +60 (fewer games -> 4th, cut off)
+    ]
+    out = render.render_top_gainers(rows, "2026-11")
+    assert "**November 2026 top rating gainers** (>20 games)" in out
+    assert "too_few" not in out
+    assert "fourth" not in out
+    assert out.index("first") < out.index("second") < out.index("third")
+    assert "+94" in out and "+79" in out and "+60" in out
+
+
+def test_render_top_gainers_when_nobody_qualifies():
+    rows = [row("few", games=10, start=1000, end=1100)]
+    out = render.render_top_gainers(rows, "2026-11")
+    assert "Nobody has played more than 20 games yet." in out
+
+
+def test_render_top_gainers_ytd_title():
+    rows = [row("climber", games=120, start=1200, end=1450)]
+    out = render.render_top_gainers(rows, "2026")
+    assert "**2026 year-to-date top rating gainers** (>20 games)" in out
+    assert "+250" in out

@@ -126,16 +126,51 @@ def one_in(b, n):
     return "none" if not b else f"1 in {max(1, round(n / b))}"
 
 
-def load(botdb, counts_paths, site, user, month):
+def _month_filter(month):
+    """SQL fragment and params for a month (`YYYY-MM`), year (`YYYY`), or `'all'`."""
+    if month == "all":
+        return "", ()
+    if len(month) == 4 and month.isdigit():
+        return " AND month LIKE ?", (f"{month}-%",)
+    return " AND month = ?", (month,)
+
+
+def _period_label(month, perf="blitz"):
+    if month == "all":
+        base = "All time"
+    elif len(month) == 4 and month.isdigit():
+        base = f"{month} YTD" if month == time.strftime("%Y", time.gmtime()) else month
+    else:
+        y, mo = map(int, month.split("-"))
+        base = f"{calendar.month_name[mo]} {y}"
+    return f"{base} · {perf.capitalize()}" if perf != "blitz" else base
+
+
+def _period_open(month):
+    if month == "all":
+        return True
+    if len(month) == 4 and month.isdigit():
+        return month >= time.strftime("%Y", time.gmtime())
+    return month >= time.strftime("%Y-%m", time.gmtime())
+
+
+def load(botdb, counts_paths, site, user, month, perf="blitz"):
     db = sqlite3.connect(f"file:{botdb}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
-    games = db.execute("""SELECT * FROM game_analysis WHERE site = ? AND month = ? AND status IN ('done', 'skipped')
-                          AND (white_username = ? COLLATE NOCASE OR black_username = ? COLLATE NOCASE)
-                          ORDER BY ended_at""", (site, month, user, user)).fetchall()
+    m_sql, m_args = _month_filter(month)
+    cols = {row[1] for row in db.execute("PRAGMA table_info(game_analysis)")}
+    if "perf" in cols:
+        games = db.execute(f"""SELECT * FROM game_analysis WHERE site = ? AND perf = ?{m_sql} AND status IN ('done', 'skipped')
+                              AND (white_username = ? COLLATE NOCASE OR black_username = ? COLLATE NOCASE)
+                              ORDER BY ended_at""", (site, perf, *m_args, user, user)).fetchall()
+    else:
+        games = db.execute(f"""SELECT * FROM game_analysis WHERE site = ?{m_sql} AND status IN ('done', 'skipped')
+                              AND (white_username = ? COLLATE NOCASE OR black_username = ? COLLATE NOCASE)
+                              ORDER BY ended_at""", (site, *m_args, user, user)).fetchall()
     counts, blunders = {}, {}
     for path in counts_paths:
         c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-        for gid, legal, good in c.execute("SELECT game_id, legal, good FROM game_counts WHERE site = ? AND month = ?", (site, month)):
+        for gid, legal, good in c.execute(f"SELECT game_id, legal, good FROM game_counts WHERE site = ?{m_sql}", (site, *m_args)):
             counts[gid] = (legal, good)
         for row in c.execute("""SELECT game_id, ply, fen, played_move, best_move, good_list, close_list, legal_moves, good_moves
                                 FROM blunder_moves WHERE site = ?""", (site,)):
@@ -143,7 +178,7 @@ def load(botdb, counts_paths, site, user, month):
     return games, counts, blunders
 
 
-def build(games, counts, blunders, site, user, month, rng):
+def build(games, counts, blunders, site, user, month, rng, *, perf="blitz"):
     done = [g for g in games if g["status"] == "done"]
     skipped = len(games) - len(done)
     used, no_clock, mismatch = [], 0, 0
@@ -208,10 +243,9 @@ def build(games, counts, blunders, site, user, month, rng):
     overall = compare(lambda pct, gd, ph: True)
     low = {"you": sum(1 for m in moves if m[1] and m[2] < 10), "opp": sum(1 for m in moves if not m[1] and m[2] < 10)}
 
-    y, mo = map(int, month.split("-"))
     return {
-        "site": site, "user": user, "month": month, "monthName": f"{calendar.month_name[mo]} {y}",
-        "monthOpen": month >= time.strftime("%Y-%m", time.gmtime()),  # the month isn't over: say "so far"
+        "site": site, "perf": perf, "user": user, "month": month, "monthName": _period_label(month, perf),
+        "monthOpen": _period_open(month),  # the period isn't over: say "so far"
         "games": len(games), "analysed": len(done), "skipped": skipped, "used": len(used),
         "waiting": len([g for g in done if g["game_id"] not in counts]), "noClock": no_clock, "mismatch": mismatch,
         "cells": cells, "quads": quads, "phases": phases, "overall": overall,
@@ -252,16 +286,18 @@ def main():
     ap.add_argument("--site", required=True, choices=["lichess", "chess.com"])
     ap.add_argument("--user", required=True)
     ap.add_argument("--month", required=True)
+    ap.add_argument("--perf", default="blitz", choices=["blitz", "rapid", "classical"])
     ap.add_argument("--out", required=True)
     ap.add_argument("--template", default=str(Path(__file__).with_name("blundermap_template.html")))
     ap.add_argument("--summary", action="store_true", help="print one line of JSON about the page on standard output")
     args = ap.parse_args()
-    games, counts, blunders = load(args.botdb, args.counts, args.site, args.user, args.month)
+    games, counts, blunders = load(args.botdb, args.counts, args.site, args.user, args.month, args.perf)
     if not games:
         if args.summary:
             print(json.dumps({"games": 0}))
         sys.exit(f"no games for {args.user} on {args.site} in {args.month}")
-    data = build(games, counts, blunders, args.site, args.user, args.month, random.Random(f"{args.site}:{args.user}:{args.month}"))
+    data = build(games, counts, blunders, args.site, args.user, args.month,
+                 random.Random(f"{args.site}:{args.user}:{args.month}"), perf=args.perf)
     # the calculations behind the words go to the printout only, not into the member's page
     shown = [("Whole month", data["overall"])] + [(PH_NAMES[p], data["phases"][p]) for p in ("opening", "middle", "end")] \
         + [(q["name"], q) for q in data["quads"]]

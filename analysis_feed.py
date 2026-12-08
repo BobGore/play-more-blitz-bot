@@ -71,8 +71,8 @@ def _rating_at(site, username, ended_at):
     with store.transaction() as conn:
         last = conn.execute(
             "SELECT white_username, white_rating, white_rating_change, black_rating, black_rating_change FROM game_analysis "
-            "WHERE site = ? AND (white_username = ? OR black_username = ?) AND ended_at < ? ORDER BY ended_at DESC LIMIT 1",
-            (site, username, username, int(ended_at.timestamp()))).fetchone()
+            "WHERE site = ? AND perf = ? AND (white_username = ? OR black_username = ?) AND ended_at < ? ORDER BY ended_at DESC LIMIT 1",
+            (site, settings.PERF, username, username, int(ended_at.timestamp()))).fetchone()
     if last is None:
         return None
     side = "white" if last["white_username"].lower() == username.lower() else "black"
@@ -97,6 +97,7 @@ async def backfill(players, month, now):
     result = Backfill()
     if not settings.ANALYSIS_ENABLED:
         return result
+    players = [p for p in players if sources.supports(p.site)]
     result.players = len(players)
     async with aiohttp.ClientSession() as session:
         for player in players:
