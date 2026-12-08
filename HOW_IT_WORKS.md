@@ -191,7 +191,7 @@ The path of one game, and every place it can stop:
  4 worker asks (SSH → worker_gateway "claim N")                             → status "claimed" (attempts+1)
  5 worker fetches the game from the site itself (moves live in its memory only; the clocks come with it and are kept)
  6 worker: standard start? long enough? → else "release" with a skip reason → status "skipped"
- 7 Stockfish evaluates every position (200,000 nodes each; a borderline moment gets a second look, see 7) → analysis.summarise → figures + moments
+ 7 Stockfish evaluates every position (1,000,000 nodes each in live config; a borderline moment gets 3,000,000, see 7) → analysis.summarise → figures + moments
  8 worker "submit" (evals base64, in chunks ≤ 60,000 characters)             → validated (analysis_queue._problem)
  9 stored: figures, evals, moments, method_version, analysed_at              → status "done"
 10 shown by !lastgame / !mystats / !obit / !export
@@ -267,8 +267,9 @@ recheck budget for a borderline moment corrected from 2,250,000 to 3,000,000 - s
   judged. `Moment.lost` is the win-probability points a move cost the player who made it.
 - **Phases** (opening / middlegame / endgame) come from `divider.py`, a port of Lichess's divider; `middle_ply` and
   `end_ply` are where they start (NULL if never reached).
-- **Engine settings** (worker): Stockfish at 200,000 nodes per position for the fast pass, 8 threads, about 3 seconds
-  a game. A borderline moment (`analysis.is_borderline`) gets a second, deeper look at `RECHECK_NODES` (3,000,000) -
+- **Engine settings** (worker): Stockfish 19 NNUE at `NODES_PER_POSITION` (1,000,000 nodes per position in live config;
+  code default 200,000), ~20 seconds for a 40-move game on the fast workers (`fish1`/`fish2`). A borderline moment
+  (`analysis.is_borderline`) gets a second, deeper look at `RECHECK_NODES` (3,000,000) -
   fishnet's own budget for a member's own classical game (see "The deeper re-check" below for where that number
   comes from). Only games with a borderline moment pay the extra cost, and a game already rechecked at an older,
   smaller budget is picked up for reanalysis once nothing else is waiting, via the same rerun mechanism as any other
@@ -283,7 +284,8 @@ when Lichess's own analysis called it a mistake (confirmed by fetching that game
 checking it by hand - see the git history around the `!gamestate` moments work for the full investigation). What was
 actually found:
 
-- 200,000 nodes (the fast pass's budget) is well short of what Lichess's own analysis uses for a member's own game.
+- The original 200,000-node fast pass was well short of what Lichess's own analysis uses for a member's own game
+  (the live workers have since been raised to 1,000,000 nodes/position to match Lichess's `manualRequest`).
   Confirmed directly in `lila`'s own source (`modules/fishnet/src/main/Work.scala`): the node budget is set
   server-side by *why* the analysis was requested - `manualRequest` (a member's own game or study) gets 1,000,000,
   `officialBroadcast` 5,000,000, and two lower automated tiers get less; classical time controls get a further ×3 on
@@ -309,7 +311,7 @@ actually found:
   they're untouched by a corrected verdict.
 - Cost: only games with a borderline moment pay for it, and only for that one move (two extra deep evaluations, not a
   deeper pass over the whole game). Measured once at 8-25M nodes on ordinary hardware: roughly 15-50 seconds for one
-  moment's two positions - noticeably more than the ~3 seconds a whole game normally takes, but rare, not routine.
+  moment's two positions - noticeably more than the ~20 seconds a 40-move game normally takes at 1M nodes, but rare, not routine.
 - A stat comparing our own figures against Lichess's stored analysis (for games Lichess has analysed; Chess.com has no
   equivalent to compare against) is a natural follow-up, not yet built.
 
