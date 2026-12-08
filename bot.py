@@ -431,6 +431,13 @@ def _cooldown_for(ctx):
     return commands.Cooldown(1, COOLDOWN_SECONDS)
 
 
+def _add_cooldown_for(ctx):
+    """Allow non-admins to register both a Chess.com and a Lichess account back-to-back (2 per COOLDOWN_SECONDS)."""
+    if _is_admin(ctx.author.id):
+        return None
+    return commands.Cooldown(2, COOLDOWN_SECONDS)
+
+
 async def _react(ctx, emoji, fallback=None):
     """Add a reaction to the command message. If the bot isn't allowed to (a missing
     permission in some channel), say `fallback` in words instead, so the outcome is still
@@ -514,7 +521,7 @@ def _one_per_site_message(site, existing=None):
 
 
 @bot.command(cooldown_after_parsing=True)
-@commands.dynamic_cooldown(_cooldown_for, commands.BucketType.user)
+@commands.dynamic_cooldown(_add_cooldown_for, commands.BucketType.user)
 async def add(ctx, username: str, site: str, owner: Optional[discord.User] = None):
     """Register a Chess.com or Lichess account. Admins can name someone else as the owner."""
     site = site.lower()
