@@ -652,9 +652,15 @@ def results(month, require_row=False, *, perf=None):
                    COALESCE(m.in_100gob, 0) AS in_100gob, m.refreshed_at, m.refresh_error
             FROM players p
             LEFT JOIN monthly_results m ON m.site = p.site AND m.username = p.username AND m.month = ? AND m.perf = ?
-            WHERE p.active = 1 AND (? = 0 OR m.site IS NOT NULL)
+            WHERE p.active = 1 AND (
+                m.site IS NOT NULL
+                OR (? = 0 AND NOT EXISTS (
+                    SELECT 1 FROM monthly_results o
+                    WHERE o.site = p.site AND o.username = p.username AND o.perf != ?
+                ))
+            )
             """,
-            (month, p, 1 if require_row else 0),
+            (month, p, 1 if require_row else 0, p),
         ).fetchall()
     return [
         ResultRow(r["site"], r["username"], bool(r["has_row"]), r["start_rating"], r["end_rating"], r["games"], r["wins"],
@@ -786,7 +792,7 @@ def registrations(period):
         m_sql, m_args = " AND m.month = ?", (period,)
     with _transaction() as conn:
         players = conn.execute(
-            "SELECT site, username, discord_name FROM players WHERE active = 1 ORDER BY username COLLATE NOCASE, site"
+            "SELECT site, username, added_by, discord_name FROM players WHERE active = 1 ORDER BY username COLLATE NOCASE, site"
         ).fetchall()
         counts = conn.execute(
             f"""
@@ -807,6 +813,7 @@ def registrations(period):
         out.append({
             "site": p["site"],
             "username": p["username"],
+            "added_by": p["added_by"],
             "discord_name": p["discord_name"],
             "blitz": c.get("blitz", 0),
             "rapid": c.get("rapid", 0),

@@ -289,13 +289,22 @@ def test_registrations_table_and_playing_times(isolated_db):
             (c_bob,),
         )
 
+    # Alice also has a Chess.com account under the same Discord ID (1) -> merged into one CC+LI row
+    store.add_player("chess.com", "AliceCC", 1, "2026-12", 1700, perf="blitz", discord_name="AliceD")
+    store.apply_refresh("chess.com", "AliceCC", "2026-12", expected_watermark=None, games=4, wins=2, draws=0, losses=2,
+                        end_rating=1710, last_game_at="2026-12-05T10:00:00+00:00", now="2026-12-05T10:05:00+00:00", perf="blitz")
+
     rows = store.registrations("2026-12")
     times, grand, counted = analysis_reports.playing_times("2026-12")
     assert counted == 2
     assert round(grand) == 1000
     out = "\n".join(render.render_registrations(rows, times, grand, "2026-12"))
-    assert "AliceD" in out and "15m 00s" in out
+    assert "AliceD" in out and "CC+LI" in out and "14" in out and "15m 00s" in out
     assert "BobD" in out and "1m 40s" in out
     assert "TOTAL" in out and "16m 40s" in out
-    # Alice (15m) should sort above Bob (1m 40s)
-    assert out.index("Alice") < out.index("Bob")
+    assert out.index("AliceD") < out.index("BobD")
+
+    # Rapid/Classical-only account with no Blitz row must not show as "not counted yet" in Blitz
+    store.add_player("lichess", "ClassicalOnly", 99, "2026-12", 1850, perf="classical", discord_name="CO")
+    blitz_names = [r.username for r in store.results("2026-12", perf="blitz")]
+    assert "ClassicalOnly" not in blitz_names

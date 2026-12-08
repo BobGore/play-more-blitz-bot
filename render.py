@@ -194,27 +194,54 @@ def format_duration(seconds):
 
 
 def render_registrations(rows, play_times, grand_total_secs, period):
-    """Unified roster across Blitz (B), Rapid (R), and Classical (C), sorted by total playing time descending."""
+    """Unified roster across Blitz (B), Rapid (R), and Classical (C), grouped 1 row per Discord member
+    and sorted by total playing time descending."""
     if period == "all":
         label = "All time"
     elif len(period) == 4 and period.isdigit():
         label = f"{period} YTD"
     else:
         label = month_title(period)
-    title = f"**Registered accounts — {label}** ({len(rows)} accounts)"
     if not rows:
-        return [f"{title}\nNo registered accounts yet."]
+        return [f"**Registered members — {label}** (0 members)\nNo registered accounts yet."]
+
+    by_member = {}
+    for r in rows:
+        key = r.get("added_by")
+        if key is None:
+            key = (r["site"], r["username"].lower())
+        secs = play_times.get((r["site"], r["username"].lower()), 0.0)
+        entry = by_member.get(key)
+        if entry is None:
+            entry = {
+                "member": r.get("discord_name") or r["username"],
+                "sites": {r["site"]},
+                "blitz": r["blitz"],
+                "rapid": r["rapid"],
+                "classical": r["classical"],
+                "secs": secs,
+            }
+            by_member[key] = entry
+        else:
+            if not entry["member"] and r.get("discord_name"):
+                entry["member"] = r["discord_name"]
+            entry["sites"].add(r["site"])
+            entry["blitz"] += r["blitz"]
+            entry["rapid"] += r["rapid"]
+            entry["classical"] += r["classical"]
+            entry["secs"] += secs
 
     enriched = []
-    for r in rows:
-        secs = play_times.get((r["site"], r["username"].lower()), 0.0)
-        tot_g = r["blitz"] + r["rapid"] + r["classical"]
-        enriched.append({**r, "secs": secs, "tot_g": tot_g})
-    enriched.sort(key=lambda x: (-x["secs"], -x["tot_g"], x["username"].lower(), x["site"]))
+    for entry in by_member.values():
+        tot_g = entry["blitz"] + entry["rapid"] + entry["classical"]
+        sites_label = "CC+LI" if len(entry["sites"]) > 1 else SITE_CODES.get(next(iter(entry["sites"])), "?")
+        enriched.append({**entry, "tot_g": tot_g, "sites_label": sites_label})
+    enriched.sort(key=lambda x: (-x["secs"], -x["tot_g"], x["member"].lower()))
 
+    title = f"**Registered members — {label}** ({len(enriched)} members, {len(rows)} accounts)"
     rank_w = max(1, len(str(len(enriched))))
-    disc_vals = [_name(x.get("discord_name") or "-")[:14] for x in enriched]
-    name_vals = [_name(x["username"]) for x in enriched]
+    mem_vals = [_name(x["member"])[:16] for x in enriched]
+    site_vals = [x["sites_label"] for x in enriched]
     b_vals = [str(x["blitz"]) for x in enriched]
     r_vals = [str(x["rapid"]) for x in enriched]
     c_vals = [str(x["classical"]) for x in enriched]
@@ -225,25 +252,25 @@ def render_registrations(rows, play_times, grand_total_secs, period):
     tot_c = str(sum(x["classical"] for x in enriched))
     tot_t = format_duration(grand_total_secs)
 
-    disc_w = max(len("Discord"), *map(len, disc_vals))
-    name_w = max(len("Player"), len("TOTAL"), *map(len, name_vals))
+    mem_w = max(len("Member"), len("TOTAL"), *map(len, mem_vals))
+    site_w = max(len("Sites"), *map(len, site_vals))
     b_w = max(1, len(tot_b), *map(len, b_vals))
     r_w = max(1, len(tot_r), *map(len, r_vals))
     c_w = max(1, len(tot_c), *map(len, c_vals))
     t_w = max(len("Time"), len(tot_t), *map(len, t_vals))
 
     header = (
-        f"{'#':>{rank_w}}  {'Discord':<{disc_w}}  {'Player':<{name_w}}  Site"
+        f"{'#':>{rank_w}}  {'Member':<{mem_w}}  {'Sites':<{site_w}}"
         f"  {'B':>{b_w}}  {'R':>{r_w}}  {'C':>{c_w}}  {'Time':>{t_w}}"
     )
     rule = "-" * len(header)
     lines = [
-        f"{i + 1:>{rank_w}}  {disc_vals[i]:<{disc_w}}  {name_vals[i]:<{name_w}}  {SITE_CODES.get(x['site'], x['site']):<4}"
+        f"{i + 1:>{rank_w}}  {mem_vals[i]:<{mem_w}}  {site_vals[i]:<{site_w}}"
         f"  {b_vals[i]:>{b_w}}  {r_vals[i]:>{r_w}}  {c_vals[i]:>{c_w}}  {t_vals[i]:>{t_w}}"
         for i, x in enumerate(enriched)
     ]
     total_line = (
-        f"{'':>{rank_w}}  {'':<{disc_w}}  {'TOTAL':<{name_w}}  {'':<4}"
+        f"{'':>{rank_w}}  {'TOTAL':<{mem_w}}  {'':<{site_w}}"
         f"  {tot_b:>{b_w}}  {tot_r:>{r_w}}  {tot_c:>{c_w}}  {tot_t:>{t_w}}"
     )
     lines.extend([rule, total_line])
