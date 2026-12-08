@@ -121,16 +121,16 @@ start with no migration step. Column additions to old tables are in `store._migr
 
 | Table | One row per | Holds |
 | --- | --- | --- |
-| `players` | account (`site`, `username`) | `added_by` (owner's Discord ID), `active` (0 after `!remove`; history kept). Username matching ignores case. |
-| `monthly_results` | account and month (`YYYY-MM`) | start and end rating, games, wins, draws, losses, `in_100gob`, `last_game_at` (the watermark: only games after it are fetched), `closed_at`, `refreshed_at`, `refresh_error`. A player's first row is the month they registered: **history begins at registration, nothing earlier is filled in.** |
-| `gob_signups` | account and month | Sign-ups for a month whose row doesn't exist yet; applied when the row is made. |
+| `players` | account (`site`, `username`) | `added_by` (owner's Discord ID), `discord_name` (cached display name for `SHOW_DISCORD_NAME`), `active` (0 after `!remove`; history kept). Username matching ignores case. |
+| `monthly_results` | account, month (`YYYY-MM`) and `perf` | `perf` (`blitz`, `rapid`, or `classical`), start and end rating, games, wins, draws, losses, `in_100gob`, `last_game_at` (the watermark: only games after it are fetched), `closed_at`, `refreshed_at`, `refresh_error`. When a member registers in one time control, the other bots automatically open their first month on refresh if the account has a rating in that `perf`. |
+| `gob_signups` | account, month and `perf` | Sign-ups for a month whose row doesn't exist yet; applied when the row is made. |
 | `announcements` | kind and month | What the bot has posted on a schedule (`signup_call`, `month_end`), so a restart never posts twice. |
-| `game_analysis` | **game** (`site`, `game_id`) | The queue and the results in one table, both sides of the game. See 6. |
+| `game_analysis` | **game** (`site`, `game_id`) | The queue and the results in one table, both sides of the game, tagged with `perf` (`blitz`, `rapid`, `classical`). See 6. |
 | `analysis_workers` | worker name | When each worker last asked for work (used by `!analysisq` and the alerts). |
 | `obit_requests` | (person, game) | A review asked for and not yet sent. Deleted when it is sent or given up on. |
 | `usage_daily`, `usage_seen` | day and command; day and person | Counts of use for `!usage`. Nothing else; dropped after 35 days. |
 
-`game_analysis` columns, grouped: identity (`site`, `game_id`, `month`, `ended_at`); the game (`time_control`, `result`
+`game_analysis` columns, grouped: identity (`site`, `game_id`, `perf`, `month`, `ended_at`); the game (`time_control`, `result`
 = white/black/draw, `ending`, `opening_site`, `eco_site`, both usernames, both ratings and rating changes); the queue
 (`status`, `skip_reason`, `priority`, `attempts`, `last_error`, `queued_at`, `claimed_at`, `claimed_by`, `analysed_at`);
 the run (`engine`, `nodes`, `method_version`, `plies`); the figures per side (`*_accuracy`, `*_acc_opening/middle/end`,
@@ -465,8 +465,20 @@ for the period (this month, last, week, a month, all), oldest first, analysed or
 UTF-8 with a BOM (Excel), CRLF, text cells beginning with `= + - @` are defused against spreadsheet formulas. One export
 per person per 30 s. Nothing is stored: files are made on request.
 
-**`!blundermap [month]`** — `blundermap_build.py` + `blundermap.py` + `blundermap_template.html`: the member's monthly
-blunder map, one self-contained HTML page per account (opened in a browser; up to about 2 MB for a very busy month): where
+**Multi-time-control instances (`PERF=blitz|rapid|classical`).** One SQLite database can serve three separate Discord bot
+processes simultaneously (Blitz, Rapid, and Classical — Lichess-only for Classical). Each instance uses its own
+`EnvironmentFile` and per-`perf` lock (`playmoreblitz.lock`, `playmoreblitz-rapid.lock`, `playmoreblitz-classical.lock`),
+and all instances serialise Lichess game exports through a shared file lock (`lichess-export.lock` next to `DB_PATH`).
+`obit.py` filters no-link `!obit` lookups and delayed deliveries by `settings.PERF`, and `clock_review.py` adjusts its
+time-management thresholds per `perf` (calibrated from ~4,300 games across `3+0`..`45+45`: opening `15%/25%` blitz,
+`18%/30%` rapid, `20%/35%` classical; 10% longest-think check against `base` for blitz and `base + 40 × inc` for
+rapid/classical; fast-move threshold `5s` blitz/rapid and `10s` classical, excluding time-trouble moves `< 10%` of base
+across all three).
+
+**`!blundermap [period]`** — `blundermap_build.py` + `blundermap.py` + `blundermap_template.html`: the member's
+blunder map for a month (`YYYY-MM`, `last`, month name), year (`ytd` / `YYYY`), or `all`, one self-contained HTML page
+per account (opened in a browser; up to about 2 MB for a very busy month; Rapid/Classical filenames and headers include
+`perf`): where
 their blunders happen by clock left and number of good moves, compared in plain words with their own opponents, plus a
 flashcard for each blunder. The good-move counts come from `blundermap.db` (`BLUNDERMAP_DB`), which the bot only reads: it is
 filled outside the bot by counting machines that take analysed games from a counting queue on the bot's server and send the
