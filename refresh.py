@@ -42,7 +42,7 @@ async def refresh_player(session, player, month, *, now=None, perf=None):
         return SKIPPED
     async with _locks[(player.site, player.username.lower(), p)]:
         row = await asyncio.to_thread(store.month_row, player.site, player.username, month, perf=p)
-        if row is None and p != "blitz":
+        if row is None and not await asyncio.to_thread(store.player_history, player.site, player.username, perf=p):
             try:
                 rating = await sources.start_rating(session, player.site, player.username, month, **perf_kw)
             except sources.NoRating:
