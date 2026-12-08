@@ -74,6 +74,7 @@ USAGE = {
     "100gobnext": "!100gobnext [username] [site]",
     "results": "!results [month]",
     "topgainers": "!topgainers [month|ytd]",
+    "registrations": "!registrations [month|ytd|all]",
     "mystats": "!mystats [username] [site] [month]",
     "mystatsfull": "!mystatsfull [username] [site] [month]",
     "history": "!history [username] [site]",
@@ -400,7 +401,7 @@ async def on_ready():
             log.exception("catch-up posts crashed")
 
 
-DM_COMMANDS = ("obit", "blundermap", "export", "clear", "backfill", "history", "myhistory", "lastgame", "mystats", "mystatsfull", "bestgame")  # the commands members can send the bot in a direct message (mystats, mystatsfull and bestgame also work in the channel)
+DM_COMMANDS = ("obit", "blundermap", "export", "clear", "backfill", "history", "myhistory", "lastgame", "mystats", "mystatsfull", "bestgame", "registrations")  # the commands members can send the bot in a direct message (mystats, mystatsfull, bestgame and registrations also work in the channel)
 ADMIN_DM_COMMANDS = ("analysisq", "queuemonth", "backfillfor", "closemonth", "setowner", "usage", "gamestate", "obitfor", "blundermapfor", "say")  # system-type commands: an admin's, and only in a direct message
 ADMIN_HINT = "Admin commands work only in a direct message to me: send it there."
 
@@ -488,6 +489,7 @@ def help_messages():
         "`!results [month]` - this month so far for everyone on the list (refreshed every "
         f"{REFRESH_INTERVAL_MINUTES} minutes), or a past month's final table: `!results august`, `!results last`\n"
         f"`!topgainers [month|ytd]` - top 3 rating gainers with more than {settings.MIN_GAINER_GAMES} games this month, a past month, or year-to-date (`!topgainers ytd`)\n"
+        "`!registrations [month|ytd|all]` - everyone registered across Blitz, Rapid and Classical with total playing time\n"
         f"{gob_lines}"
         "`!mystats [username] [month]` - one player's results and openings this month, or another month (yours if no name). Also by DM\n"
         "`!mystatsfull [username] [month]` - their records and splits by opponent, colour, day and time. Also by DM\n",
@@ -2016,6 +2018,18 @@ async def topgainers(ctx, month: Optional[str] = None):
             await ctx.send(await _no_data_text(chosen))
             return
         await ctx.send(render.render_top_gainers(rows, chosen, final=True))
+
+
+@bot.command(name="registrations", aliases=["roster"])
+async def registrations(ctx, period: Optional[str] = None):
+    """All registered accounts across Blitz (B), Rapid (R), and Classical (C) with total playing time, sorted by playing time."""
+    chosen = await _blundermap_period_or_reject(ctx, period)
+    if chosen is None:
+        return
+    rows = await asyncio.to_thread(store.registrations, chosen)
+    play_times, grand_total, _ = await asyncio.to_thread(analysis_reports.playing_times, chosen)
+    for message in render.render_registrations(rows, play_times, grand_total, chosen):
+        await ctx.send(message)
 
 
 HISTORY_HINT = "Send me `!history [username] [site]` in a direct message: it works only there."

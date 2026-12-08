@@ -179,6 +179,78 @@ def render_top_gainers(rows, month, min_games=None, limit=3, final=False):
     return f"{title}\n```\n{body}\n```\nCC = Chess.com, LI = Lichess"
 
 
+def format_duration(seconds):
+    """Format seconds as `Xh Ym Zs` (or `-` when 0)."""
+    total = int(round(seconds or 0))
+    if total <= 0:
+        return "-"
+    h, rem = divmod(total, 3600)
+    m, sec = divmod(rem, 60)
+    if h:
+        return f"{h}h {m:02d}m {sec:02d}s"
+    if m:
+        return f"{m}m {sec:02d}s"
+    return f"{sec}s"
+
+
+def render_registrations(rows, play_times, grand_total_secs, period):
+    """Unified roster across Blitz (B), Rapid (R), and Classical (C), sorted by total playing time descending."""
+    if period == "all":
+        label = "All time"
+    elif len(period) == 4 and period.isdigit():
+        label = f"{period} YTD"
+    else:
+        label = month_title(period)
+    title = f"**Registered accounts — {label}** ({len(rows)} accounts)"
+    if not rows:
+        return [f"{title}\nNo registered accounts yet."]
+
+    enriched = []
+    for r in rows:
+        secs = play_times.get((r["site"], r["username"].lower()), 0.0)
+        tot_g = r["blitz"] + r["rapid"] + r["classical"]
+        enriched.append({**r, "secs": secs, "tot_g": tot_g})
+    enriched.sort(key=lambda x: (-x["secs"], -x["tot_g"], x["username"].lower(), x["site"]))
+
+    rank_w = max(1, len(str(len(enriched))))
+    disc_vals = [_name(x.get("discord_name") or "-")[:14] for x in enriched]
+    name_vals = [_name(x["username"]) for x in enriched]
+    b_vals = [str(x["blitz"]) for x in enriched]
+    r_vals = [str(x["rapid"]) for x in enriched]
+    c_vals = [str(x["classical"]) for x in enriched]
+    t_vals = [format_duration(x["secs"]) for x in enriched]
+
+    tot_b = str(sum(x["blitz"] for x in enriched))
+    tot_r = str(sum(x["rapid"] for x in enriched))
+    tot_c = str(sum(x["classical"] for x in enriched))
+    tot_t = format_duration(grand_total_secs)
+
+    disc_w = max(len("Discord"), *map(len, disc_vals))
+    name_w = max(len("Player"), len("TOTAL"), *map(len, name_vals))
+    b_w = max(1, len(tot_b), *map(len, b_vals))
+    r_w = max(1, len(tot_r), *map(len, r_vals))
+    c_w = max(1, len(tot_c), *map(len, c_vals))
+    t_w = max(len("Time"), len(tot_t), *map(len, t_vals))
+
+    header = (
+        f"{'#':>{rank_w}}  {'Discord':<{disc_w}}  {'Player':<{name_w}}  Site"
+        f"  {'B':>{b_w}}  {'R':>{r_w}}  {'C':>{c_w}}  {'Time':>{t_w}}"
+    )
+    rule = "-" * len(header)
+    lines = [
+        f"{i + 1:>{rank_w}}  {disc_vals[i]:<{disc_w}}  {name_vals[i]:<{name_w}}  {SITE_CODES.get(x['site'], x['site']):<4}"
+        f"  {b_vals[i]:>{b_w}}  {r_vals[i]:>{r_w}}  {c_vals[i]:>{c_w}}  {t_vals[i]:>{t_w}}"
+        for i, x in enumerate(enriched)
+    ]
+    total_line = (
+        f"{'':>{rank_w}}  {'':<{disc_w}}  {'TOTAL':<{name_w}}  {'':<4}"
+        f"  {tot_b:>{b_w}}  {tot_r:>{r_w}}  {tot_c:>{c_w}}  {tot_t:>{t_w}}"
+    )
+    lines.extend([rule, total_line])
+    footer = "B = Blitz, R = Rapid, C = Classical · CC = Chess.com, LI = Lichess · Time from analysed game clocks"
+    return _split(title, header, rule, lines, footer)
+
+
 def _signup_lines(month_title_, names, width=100):
     """"100GOB sign-ups for <month>: a, b, c" wrapped onto several short lines, so the
     footer can be split between messages on a line break without cutting a name."""

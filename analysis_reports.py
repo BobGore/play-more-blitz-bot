@@ -148,3 +148,62 @@ def best_games(month, *, start_threshold=90, min_threshold=50, min_plies=40, lim
             matches.sort(key=lambda g: (-(g["player_acc"] + g["opp_acc"]), -min(g["player_acc"], g["opp_acc"]), -g["plies"], g["game_id"]))
             return threshold, matches[:limit]
     return None, []
+
+
+def playing_times(period):
+    """Exact playing time (in seconds, both clocks combined) for active accounts in `period` (`YYYY-MM`, `YYYY`, or `'all'`).
+
+    Returns `(by_account, grand_total_seconds, counted_games)` where `by_account[(site, username.lower())] = seconds`.
+    Games between two registered members are credited to each player's own row, and counted once in `grand_total_seconds`."""
+    import analysis
+    import clock_review
+
+    if period == "all":
+        m_sql, m_args = "", ()
+    elif len(period) == 4 and period.isdigit():
+        m_sql, m_args = " AND month LIKE ?", (f"{period}-%",)
+    else:
+        m_sql, m_args = " AND month = ?", (period,)
+
+    with store.transaction() as conn:
+        active = {
+            (r["site"], r["username"].lower())
+            for r in conn.execute("SELECT site, username FROM players WHERE active = 1").fetchall()
+        }
+        rows = conn.execute(
+            f"""
+            SELECT site, game_id, time_control, clocks, white_username, black_username
+            FROM game_analysis
+            WHERE status = ? AND clocks IS NOT NULL{m_sql}
+            """,
+            (q.DONE, *m_args),
+        ).fetchall()
+
+    by_account = {}
+    grand_total = 0.0
+    counted = 0
+    for r in rows:
+        w_key = (r["site"], r["white_username"].lower())
+        b_key = (r["site"], r["black_username"].lower())
+        in_w, in_b = w_key in active, b_key in active
+        if not in_w and not in_b:
+            continue
+        parsed = clock_review.parse_time_control(r["time_control"])
+        if not parsed:
+            continue
+        try:
+            clocks = analysis.unpack_clocks(r["clocks"])
+        except ValueError:
+            continue
+        base, inc = parsed
+        dur = (
+            sum(m.spent for m in clock_review.moves_of(clocks, "white", base, inc))
+            + sum(m.spent for m in clock_review.moves_of(clocks, "black", base, inc))
+        )
+        if in_w:
+            by_account[w_key] = by_account.get(w_key, 0.0) + dur
+        if in_b:
+            by_account[b_key] = by_account.get(b_key, 0.0) + dur
+        grand_total += dur
+        counted += 1
+    return by_account, grand_total, counted

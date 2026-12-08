@@ -773,3 +773,43 @@ def ytd_results(year, *, perf=None):
         )
         for g in grouped.values()
     ]
+
+
+def registrations(period):
+    """All active registered accounts with their blitz, rapid, and classical game counts for `period`
+    (`YYYY-MM`, 4-digit `YYYY`, or `'all'`). Returns a list of dicts."""
+    if period == "all":
+        m_sql, m_args = "", ()
+    elif len(period) == 4 and period.isdigit():
+        m_sql, m_args = " AND m.month LIKE ?", (f"{period}-%",)
+    else:
+        m_sql, m_args = " AND m.month = ?", (period,)
+    with _transaction() as conn:
+        players = conn.execute(
+            "SELECT site, username, discord_name FROM players WHERE active = 1 ORDER BY username COLLATE NOCASE, site"
+        ).fetchall()
+        counts = conn.execute(
+            f"""
+            SELECT m.site, lower(m.username) AS u, m.perf, SUM(m.games) AS g
+            FROM monthly_results m
+            JOIN players p ON p.site = m.site AND p.username = m.username
+            WHERE p.active = 1{m_sql}
+            GROUP BY m.site, lower(m.username), m.perf
+            """,
+            m_args,
+        ).fetchall()
+    by_key = {}
+    for r in counts:
+        by_key.setdefault((r["site"], r["u"]), {})[r["perf"]] = r["g"] or 0
+    out = []
+    for p in players:
+        c = by_key.get((p["site"], p["username"].lower()), {})
+        out.append({
+            "site": p["site"],
+            "username": p["username"],
+            "discord_name": p["discord_name"],
+            "blitz": c.get("blitz", 0),
+            "rapid": c.get("rapid", 0),
+            "classical": c.get("classical", 0),
+        })
+    return out

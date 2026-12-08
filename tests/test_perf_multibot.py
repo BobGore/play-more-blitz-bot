@@ -258,3 +258,44 @@ def test_topgainers_uses_settings_min_gainer_games(monkeypatch):
     assert "(>4 games)" in out
     assert "ClassicalStar" in out
     assert "TooFew" not in out
+
+
+def test_registrations_table_and_playing_times(isolated_db):
+    import analysis
+
+    store.add_player("lichess", "Alice", 1, "2026-12", 1800, perf="blitz", discord_name="AliceD")
+    store.ensure_open_month("lichess", "Alice", "2026-12", 1900, perf="classical")
+    store.apply_refresh("lichess", "Alice", "2026-12", expected_watermark=None, games=10, wins=6, draws=1, losses=3,
+                        end_rating=1820, last_game_at="2026-12-05T10:00:00+00:00", now="2026-12-05T10:05:00+00:00", perf="blitz")
+    store.apply_refresh("lichess", "Alice", "2026-12", expected_watermark=None, games=2, wins=1, draws=1, losses=0,
+                        end_rating=1910, last_game_at="2026-12-06T10:00:00+00:00", now="2026-12-06T10:05:00+00:00", perf="classical")
+    store.add_player("chess.com", "Bob", 2, "2026-12", 1600, perf="blitz", discord_name="BobD")
+    store.apply_refresh("chess.com", "Bob", "2026-12", expected_watermark=None, games=5, wins=2, draws=0, losses=3,
+                        end_rating=1590, last_game_at="2026-12-05T10:00:00+00:00", now="2026-12-05T10:05:00+00:00", perf="blitz")
+
+    # Insert one classical game for Alice (30+30, 1 move each, white spent 600s, black spent 300s -> 900s = 15m 00s)
+    # and one blitz game for Bob (180+0, 1 move each, white spent 60s, black spent 40s -> 100s = 1m 40s)
+    c_alice = analysis.pack_clocks([1230.0, 1530.0])
+    c_bob = analysis.pack_clocks([120.0, 140.0])
+    with store.transaction() as conn:
+        conn.execute(
+            "INSERT INTO game_analysis (site, game_id, perf, month, ended_at, time_control, clocks, result, white_username, black_username, status, queued_at) "
+            "VALUES ('lichess', 'c1', 'classical', '2026-12', 1700000000, '1800+30', ?, 'white', 'Alice', 'Opp', 'done', '2026-12-06')",
+            (c_alice,),
+        )
+        conn.execute(
+            "INSERT INTO game_analysis (site, game_id, perf, month, ended_at, time_control, clocks, result, white_username, black_username, status, queued_at) "
+            "VALUES ('chess.com', 'b1', 'blitz', '2026-12', 1700000001, '180+0', ?, 'white', 'Bob', 'Opp2', 'done', '2026-12-05')",
+            (c_bob,),
+        )
+
+    rows = store.registrations("2026-12")
+    times, grand, counted = analysis_reports.playing_times("2026-12")
+    assert counted == 2
+    assert round(grand) == 1000
+    out = "\n".join(render.render_registrations(rows, times, grand, "2026-12"))
+    assert "AliceD" in out and "15m 00s" in out
+    assert "BobD" in out and "1m 40s" in out
+    assert "TOTAL" in out and "16m 40s" in out
+    # Alice (15m) should sort above Bob (1m 40s)
+    assert out.index("Alice") < out.index("Bob")
