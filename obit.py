@@ -12,6 +12,7 @@ result arrives.
 import re
 
 import analysis_queue as q
+import settings
 import store
 
 MAX_WAITING = 3  # reviews one member can have waiting at once
@@ -79,19 +80,21 @@ def find_game(accounts, refs):
     return None
 
 
-def latest_game(accounts):
-    """The member's most recent game that is, or can be, analysed: (row as a dict, account, side), or None.
+def latest_game(accounts, *, perf=None):
+    """The member's most recent game of `perf` (default: settings.PERF) that is, or can be, analysed:
+    (row as a dict, account, side), or None.
 
     Games skipped for a reason that can't change (not standard chess, too short) are passed over, but one skipped only
     for being over the monthly limit counts, since asking for it lifts the limit.
     """
+    p = settings.PERF if perf is None else perf
     best = None
     with store.transaction() as conn:
         for account in accounts:
             row = conn.execute(
-                "SELECT * FROM game_analysis WHERE site = ? AND (white_username = ? OR black_username = ?) "
+                "SELECT * FROM game_analysis WHERE site = ? AND perf = ? AND (white_username = ? OR black_username = ?) "
                 "AND (status IN (?, ?, ?, ?) OR (status = ? AND skip_reason = ?)) ORDER BY ended_at DESC, game_id LIMIT 1",
-                (account.site, account.username, account.username, q.PENDING, q.CLAIMED, q.DONE, q.FAILED, q.SKIPPED, q.OVER_MONTHLY_LIMIT)).fetchone()
+                (account.site, p, account.username, account.username, q.PENDING, q.CLAIMED, q.DONE, q.FAILED, q.SKIPPED, q.OVER_MONTHLY_LIMIT)).fetchone()
             if row and (best is None or row["ended_at"] > best[0]["ended_at"]):
                 best = (dict(row), account, side_of(row, account.username))
     return best
@@ -121,10 +124,15 @@ def waiting_count(user_id, excluding=None):
     return sum(1 for r in rows if excluding != (r["site"], r["game_id"]))
 
 
-def outstanding():
-    """Every request waiting, as dicts, oldest first."""
+def outstanding(*, perf=None):
+    """Every request waiting for `perf` (default: settings.PERF), as dicts, oldest first."""
+    p = settings.PERF if perf is None else perf
     with store.transaction() as conn:
-        rows = conn.execute("SELECT * FROM obit_requests ORDER BY requested_at, user_id, site, game_id").fetchall()
+        rows = conn.execute(
+            "SELECT r.* FROM obit_requests r LEFT JOIN game_analysis g ON g.site = r.site AND g.game_id = r.game_id "
+            "WHERE coalesce(g.perf, 'blitz') = ? ORDER BY r.requested_at, r.user_id, r.site, r.game_id",
+            (p,),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 
