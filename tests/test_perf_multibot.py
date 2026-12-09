@@ -318,3 +318,58 @@ def test_admin_help_message_fits_discord_and_lists_commands():
     for cmd in ("!analysisq", "!queuemonth", "!backfillfor", "!setowner", "!gamestate", "!bestgame", "!obitfor", "!blundermapfor", "!closemonth", "!usage", "!say"):
         assert cmd in msg
     assert "adminhelp" in botmod.ADMIN_DM_COMMANDS
+
+
+def test_obit_site_filter_picks_requested_site_or_refuses(isolated_db, monkeypatch):
+    import bot as botmod
+
+    monkeypatch.setattr(settings, "ANALYSIS_ENABLED", True)
+    monkeypatch.setattr(settings, "PERF", "blitz")
+    store.add_player("lichess", "AliceLi", 77, "2026-12", 1800, perf="blitz")
+    store.add_player("chess.com", "AliceCC", 77, "2026-12", 1700, perf="blitz")
+    with store.transaction() as conn:
+        conn.execute(
+            "INSERT INTO game_analysis (site, game_id, perf, month, ended_at, time_control, result, ending, "
+            "white_username, black_username, white_rating, black_rating, white_accuracy, black_accuracy, "
+            "white_inaccuracies, white_mistakes, white_blunders, black_inaccuracies, black_mistakes, black_blunders, "
+            "engine, nodes, status, queued_at, analysed_at) "
+            "VALUES ('lichess', 'li111111', 'blitz', '2026-12', 1700000100, '180+0', 'white', 'resign', "
+            "'AliceLi', 'Opp1', 1800, 1790, 88.0, 82.0, 1, 0, 0, 2, 1, 0, 'Stockfish 19', 1000000, 'done', '2026-12-01', 1700000110)"
+        )
+        conn.execute(
+            "INSERT INTO game_analysis (site, game_id, perf, month, ended_at, time_control, result, ending, "
+            "white_username, black_username, white_rating, black_rating, white_accuracy, black_accuracy, "
+            "white_inaccuracies, white_mistakes, white_blunders, black_inaccuracies, black_mistakes, black_blunders, "
+            "engine, nodes, status, queued_at, analysed_at) "
+            "VALUES ('chess.com', 'live/99999999', 'blitz', '2026-12', 1700000200, '180+0', 'white', 'resign', "
+            "'AliceCC', 'Opp2', 1700, 1690, 85.0, 80.0, 1, 1, 0, 2, 1, 0, 'Stockfish 19', 1000000, 'done', '2026-12-01', 1700000210)"
+        )
+
+    sent = []
+
+    async def fake_refresh_one(site, username, *a, **kw):
+        return refresh.UNCHANGED
+
+    async def fake_dm(uid, messages):
+        sent.extend(messages)
+        return True
+
+    monkeypatch.setattr(refresh, "refresh_one", fake_refresh_one)
+    monkeypatch.setattr(botmod, "_dm", fake_dm)
+    botmod._lookups.clear()
+
+    # Even though Chess.com game is newer (200 vs 100), '!obit lichess' picks the Lichess game
+    kind, _ = asyncio.run(botmod._obit_steps(77, 1, "lichess"))
+    assert kind == "sent"
+    assert any("li111111" in m for m in sent)
+
+    # 'chesscom' alias picks the Chess.com game
+    sent.clear()
+    kind, _ = asyncio.run(botmod._obit_steps(77, 1, "chesscom"))
+    assert kind == "sent"
+    assert any("live/99999999" in m for m in sent)
+
+    # Member with only Lichess asking for chess.com is refused cleanly
+    store.add_player("lichess", "OnlyLi", 88, "2026-12", 1800, perf="blitz")
+    kind, text = asyncio.run(botmod._obit_steps(88, 1, "chess.com"))
+    assert kind == "error" and "chess.com" in text.lower()

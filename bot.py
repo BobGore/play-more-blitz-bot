@@ -500,7 +500,7 @@ def help_messages():
         "`!lastgame [username]` - a player's latest analysed game: both sides, with a link. Direct message only\n"
         f"{blundermap}"
         "`/obit [game link or id]` - a private review of one of your own games (Openings, Blunders, Interesting, Takeaway), "
-        "sent by DM; no link means your latest game, and if it isn't analysed yet it jumps the queue. Or `!obit` by DM. "
+        "sent by DM; no link means your latest game (or give `lichess` / `chess.com` for that site's latest), and if it isn't analysed yet it jumps the queue. Or `!obit` by DM. "
         "Registered members on the server only\n"
         "`/export [period] [what]` - your own games as a CSV file for a spreadsheet, one file per account, sent by DM; period is "
         "this month, last, week, a month like 2026-08 or all, and `what` can be games or summary. Or `!export` by DM, which "
@@ -1321,9 +1321,17 @@ async def _obit_steps(user_id, channel_id, game, *, typing=None):
         return "error", "you haven't added an account yet - use `!add <username> <site>` in the server's channel first"
     refs = None
     if game is not None:
-        refs = obit.candidates(game)
-        if not refs:
-            return "error", f"I can't read '{sources.shorten(game)}' as a game: give a Lichess or Chess.com game link, or the game's id"
+        chosen_site = {"lichess": "lichess", "chess.com": "chess.com", "chesscom": "chess.com"}.get(game.strip().lower())
+        if chosen_site is not None:
+            if not sources.supports(chosen_site):
+                return "error", f"{chosen_site} doesn't have a {settings.PERF} rating"
+            accounts = [a for a in accounts if a.site == chosen_site]
+            if not accounts:
+                return "error", _no_account_on(chosen_site)
+        else:
+            refs = obit.candidates(game)
+            if not refs:
+                return "error", f"I can't read '{sources.shorten(game)}' as a game: give a Lichess or Chess.com game link, id, or site (`lichess` / `chess.com`)"
 
     def look():
         return obit.find_game(accounts, refs) if refs else obit.latest_game(accounts)
@@ -1414,7 +1422,7 @@ async def obit_command(ctx, game: Optional[str] = None):
 
 
 @bot.tree.command(name="obit", description="A private review of one of your games, sent to you by DM")
-@app_commands.describe(game="A Lichess or Chess.com game link or id. Leave it out for your latest game.")
+@app_commands.describe(game="A Lichess or Chess.com game link, id, or site (lichess / chess.com). Leave out for latest.")
 @app_commands.guild_only()
 async def obit_slash(interaction: discord.Interaction, game: Optional[str] = None):
     """The same as !obit, but nothing appears in the channel: the only reply is one only the person asking can see."""
