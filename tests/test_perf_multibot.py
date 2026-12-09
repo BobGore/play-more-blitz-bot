@@ -373,3 +373,63 @@ def test_obit_site_filter_picks_requested_site_or_refuses(isolated_db, monkeypat
     store.add_player("lichess", "OnlyLi", 88, "2026-12", 1800, perf="blitz")
     kind, text = asyncio.run(botmod._obit_steps(88, 1, "chess.com"))
     assert kind == "error" and "chess.com" in text.lower()
+
+
+def test_obit_direct_lichess_fetch_and_stale_game_hint(isolated_db, monkeypatch):
+    import bot as botmod
+    import obit
+
+    monkeypatch.setattr(settings, "ANALYSIS_ENABLED", True)
+    monkeypatch.setattr(settings, "PERF", "blitz")
+    store.add_player("lichess", "AliceLi", 91, "2026-12", 1800, perf="blitz")
+
+    async def fake_refresh_one(site, username, *a, **kw):
+        return refresh.UNCHANGED
+
+    async def fake_fetch_lichess_game(session, gid, username, *, perf=None):
+        if gid == "fresh123" and username == "AliceLi":
+            return sources.Game(
+                ended_at=datetime.now(timezone.utc),
+                result="win",
+                ending="resigned",
+                colour="white",
+                rating_before=1800,
+                rating_after=1808,
+                opponent="OppFresh",
+                opponent_rating=1795,
+                moves=40,
+                time_control="180+0",
+                opening="Caro-Kann Defense",
+                eco="B12",
+                url="https://lichess.org/fresh123",
+                perf="blitz",
+            )
+        return None
+
+    monkeypatch.setattr(refresh, "refresh_one", fake_refresh_one)
+    monkeypatch.setattr(sources, "fetch_lichess_game", fake_fetch_lichess_game)
+    botmod._lookups.clear()
+
+    # Linked game not yet in user's game list is fetched directly and queued for analysis
+    kind, text = asyncio.run(botmod._obit_steps(91, 1, "https://lichess.org/fresh123"))
+    assert kind == "waiting"
+    assert obit.game_row("lichess", "fresh123") is not None
+
+    # Plain !obit on a game >1 hour old adds the helpful stale-game hint
+    with store.transaction() as conn:
+        conn.execute(
+            "UPDATE game_analysis SET status = 'done', ended_at = 1700000000, engine = 'Stockfish 19', nodes = 1000000, "
+            "white_accuracy = 88.0, black_accuracy = 80.0, white_inaccuracies = 1, white_mistakes = 0, white_blunders = 0, "
+            "black_inaccuracies = 2, black_mistakes = 1, black_blunders = 0 WHERE game_id = 'fresh123'"
+        )
+    sent = []
+
+    async def fake_dm(uid, messages):
+        sent.extend(messages)
+        return True
+
+    monkeypatch.setattr(botmod, "_dm", fake_dm)
+    botmod._lookups.clear()
+    kind, text = asyncio.run(botmod._obit_steps(91, 1, None))
+    assert kind == "sent"
+    assert "over an hour ago" in text and "paste the game link" in text

@@ -647,6 +647,22 @@ async def month_games(session, site, username, month, *, after=None, limit=None,
     raise ValueError(f"unknown site {site!r}")
 
 
+async def fetch_lichess_game(session, game_id, username, *, perf=None):
+    """Fetch one Lichess game directly via `/game/export/{game_id}` (available immediately when a game ends,
+    even if Lichess's per-user game list lags behind). Returns a Game if it is a finished rated standard game
+    of `perf` played by `username`, else None."""
+    p = _perf(perf)
+    url = f"https://lichess.org/game/export/{game_id}"
+    params = {"moves": "false", "opening": "true"}
+    async with _lichess_export_slot():
+        try:
+            text = await _get(session, "lichess", url, username, timeout=REQUEST_TIMEOUT, params=params, ndjson=False)
+        except SourceError:
+            return None
+    games = parse_lichess_month(text, username, perf=p)
+    return games[0] if games else None
+
+
 async def current_rating(session, site, username, *, perf=None):
     """The player's current rating for `perf`. Raises NoSuchUser or NoRating."""
     p = _perf(perf)

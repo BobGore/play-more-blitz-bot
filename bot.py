@@ -1354,12 +1354,23 @@ async def _obit_steps(user_id, channel_id, game, *, typing=None):
         if may_look_at_the_sites():
             await look_at_the_sites()
             found = await asyncio.to_thread(look)
+            if found is None:
+                # Lichess's per-user game list can lag several minutes after a game ends, while /game/export/{id}
+                # has it immediately: fetch the linked Lichess game directly and queue it if it belongs to the member.
+                li_account = next((a for a in accounts if a.site == "lichess"), None)
+                li_gid = next((gid for s, gid in refs if s == "lichess"), None)
+                if li_account and li_gid:
+                    async with aiohttp.ClientSession() as session:
+                        direct = await sources.fetch_lichess_game(session, li_gid, li_account.username)
+                    if direct is not None:
+                        await analysis_feed.feed("lichess", li_account.username, [direct], datetime.now(timezone.utc))
+                        found = await asyncio.to_thread(look)
         else:
             held_back = True
     if found is None:
         if held_back:
             return "error", "I looked on the sites for your games a moment ago and that one wasn't there: try again in a couple of minutes"
-        return "error", ("I can't find that among your games. I only hold games played since you registered." if refs
+        return "error", ("I can't find that among your games. If you just finished it, the site may take a few minutes to list it — otherwise note I only hold games played since you registered." if refs
                          else "I don't hold any games of yours yet.")
     row, account, side = found
     key = (row["site"], row["game_id"])
@@ -1376,10 +1387,13 @@ async def _obit_steps(user_id, channel_id, game, *, typing=None):
     request = {"user_id": user_id, "site": key[0], "game_id": key[1], "username": account.username,
                "channel_id": channel_id, "requested_at": now}
     result = await _process_obit(request, immediate=True)
+    stale_note = ""
+    if refs is None and result in ("sent", "waiting") and now - row["ended_at"] > 3600:
+        stale_note = "\n(That was the latest game held, from over an hour ago — if you just finished a game, the site may not have listed it yet; try again in a few minutes or paste the game link.)"
     if result == "sent":
-        return "sent", "I've sent you the review by DM."
+        return "sent", "I've sent you the review by DM." + stale_note
     if result == "waiting":
-        return "waiting", "Analysing that game now: it's at the front of the queue. I'll DM you the review when it's done."
+        return "waiting", "Analysing that game now: it's at the front of the queue. I'll DM you the review when it's done." + stale_note
     if result == "no_dm":
         return "no_dm", NO_DM
     return "error", "I couldn't review that game"

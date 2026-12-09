@@ -690,7 +690,7 @@ def test_a_game_not_yet_analysed_goes_to_the_front_of_the_queue_and_is_answered_
     q.queue_games([spec(n, "alice_example", "x_example") for n in (1, 2, 3)], NOW)
     ctx = make_ctx(ALICE)
     ask(ctx, "00000001")
-    assert reactions(ctx) == ["⏳"] and said(ctx) == [WAITING]                              # queued: an hourglass and a line, and the DM follows
+    assert reactions(ctx) == ["⏳"] and len(said(ctx)) == 1 and said(ctx)[0].startswith(WAITING)                              # queued: an hourglass and a line, and the DM follows
     assert dms == [] and [(r["user_id"], r["game_id"], r["username"], r["channel_id"]) for r in obit.outstanding()] == [(ALICE, "00000001", "alice_example", DM_CHANNEL)]
     assert [g["game_id"] for g in q.claim("desk", 1, NOW)] == ["00000001"]                 # ahead of the newer games
 
@@ -734,7 +734,7 @@ def test_someone_elses_game_is_refused_and_nothing_is_queued_or_sent(dms, sites)
     q.queue_games([spec(1, "bob_example", "x_example")], NOW)
     ctx = make_ctx(ALICE)
     ask(ctx, "https://lichess.org/00000001")
-    assert reactions(ctx) == [NO] and said(ctx) == ["I can't find that among your games. I only hold games played since you registered."]
+    assert reactions(ctx) == [NO] and said(ctx) == ["I can't find that among your games. If you just finished it, the site may take a few minutes to list it — otherwise note I only hold games played since you registered."]
     assert statuses()["00000001"][1] == q.NORMAL and obit.outstanding() == [] and dms == []
 
 
@@ -745,7 +745,7 @@ def test_a_game_not_seen_yet_is_looked_for_on_the_sites_once_and_then_answered(d
     ctx = make_ctx(ALICE)
     ask(ctx)
     assert sites.calls == [("chess.com", "alice_cc"), ("lichess", "alice_example")]                # both accounts, once each
-    assert reactions(ctx) == ["⏳"] and said(ctx) == [WAITING]
+    assert reactions(ctx) == ["⏳"] and len(said(ctx)) == 1 and said(ctx)[0].startswith(WAITING)
 
 
 def test_when_the_sites_have_nothing_either_it_says_so_and_looks_again_only_after_a_couple_of_minutes(dms, sites, monkeypatch):
