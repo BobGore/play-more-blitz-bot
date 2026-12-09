@@ -402,7 +402,7 @@ async def on_ready():
 
 
 DM_COMMANDS = ("obit", "blundermap", "export", "clear", "backfill", "history", "myhistory", "lastgame", "mystats", "mystatsfull", "bestgame", "registrations")  # the commands members can send the bot in a direct message (mystats, mystatsfull, bestgame and registrations also work in the channel)
-ADMIN_DM_COMMANDS = ("analysisq", "queuemonth", "backfillfor", "closemonth", "setowner", "usage", "gamestate", "obitfor", "blundermapfor", "say")  # system-type commands: an admin's, and only in a direct message
+ADMIN_DM_COMMANDS = ("analysisq", "queuemonth", "backfillfor", "closemonth", "setowner", "usage", "gamestate", "obitfor", "blundermapfor", "say", "adminhelp")  # system-type commands: an admin's, and only in a direct message
 ADMIN_HINT = "Admin commands work only in a direct message to me: send it there."
 
 
@@ -509,6 +509,25 @@ def help_messages():
         "or `november`. Or `!backfill` by DM\n"
         "`!clear` - DM me to delete everything I've sent you there, old messages included\n",
     ]
+
+
+def admin_help_message():
+    """Admin-only command reference, sent by DM (stays well under Discord's 2,000-character limit)."""
+    return (
+        f"**PlayMore{settings.PERF.capitalize()} admin commands** - DM only (except `!bestgame`, `!add`, `!remove`).\n"
+        "`!analysisq` - analysis queue counts, oldest waiting game, worker heartbeats, and blunder-map counting queue\n"
+        "`!queuemonth [month]` - queue a month's games for every active registered player (this month if omitted)\n"
+        "`!backfillfor <username> <month> [site]` - queue one player's month for analysis (member isn't told)\n"
+        "`!setowner <username> <@member> [site]` - hand a registered account to the Discord member it belongs to\n"
+        "`!gamestate <game link or id>` - raw `game_analysis` row for any game (status, attempts, errors, evals/clocks)\n"
+        "`!bestgame [month]` - top 5 highest-accuracy non-timeout wins (≥ 20 moves); works in channel or DM\n"
+        "`!obitfor <game link or id> [username]` - read-only OBIT review of any analysed game, sent to you only\n"
+        "`!blundermapfor <username> [site] [month|ytd|all]` - read-only blunder map for any player, sent to you only\n"
+        "`!closemonth` - close any finished month still open and post its final table\n"
+        "`!usage [days]` - daily command counts, unique users, errors, reviews and exports (1–30 days, default 7)\n"
+        "`!say <message>` - post verbatim in this bot's channel (`POST_CHANNEL_ID`); replies with the post link\n"
+        "Channel privileges: `!add <username> <site> @member` (register for others), `!remove` anyone, no cooldowns.\n"
+    )
 
 
 @bot.command(name="helpblitzbot", aliases=["helprapidbot", "helpclassicalbot", "helpbot"])
@@ -969,6 +988,13 @@ async def bestgame(ctx, month: Optional[str] = None):
         return
     threshold, games = await asyncio.to_thread(analysis_reports.best_games, chosen)
     await ctx.send(render_analysis.render_best_games(chosen, threshold, games))
+
+
+@bot.command(name="adminhelp", aliases=["helpadmin"])
+@commands.check(_admin_only)
+async def admin_help(ctx):
+    """Admins only, in a direct message: lists all admin commands."""
+    await ctx.send(admin_help_message())
 
 
 async def _held_game(refs):

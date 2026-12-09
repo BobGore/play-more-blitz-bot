@@ -308,3 +308,13 @@ def test_registrations_table_and_playing_times(isolated_db):
     store.add_player("lichess", "ClassicalOnly", 99, "2026-12", 1850, perf="classical", discord_name="CO")
     blitz_names = [r.username for r in store.results("2026-12", perf="blitz")]
     assert "ClassicalOnly" not in blitz_names
+
+
+def test_admin_help_message_fits_discord_and_lists_commands():
+    import bot as botmod
+
+    msg = botmod.admin_help_message()
+    assert len(msg) < 2000
+    for cmd in ("!analysisq", "!queuemonth", "!backfillfor", "!setowner", "!gamestate", "!bestgame", "!obitfor", "!blundermapfor", "!closemonth", "!usage", "!say"):
+        assert cmd in msg
+    assert "adminhelp" in botmod.ADMIN_DM_COMMANDS

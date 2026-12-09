@@ -45,6 +45,7 @@ see [HOW_IT_WORKS.md](HOW_IT_WORKS.md).**
 | `!say <message>` | Admins only, in a direct message to the bot | Posts the message in the bot's channel (`POST_CHANNEL_ID`) as the bot, word for word, e.g. a congratulation after the final table. Up to 2000 characters. It can name a member but never pings @everyone, @here or a role. The bot replies with a link to the post. |
 | `!closemonth` | Admins only, in a direct message to the bot | Closes any finished month that is still open and posts its final table. Silent for everyone else. |
 | `!helpblitzbot` (also `!helprapidbot`, `!helpclassicalbot`, `!helpbot`) | Anyone | The command list, in two messages: the channel commands, then the private ones that work in a direct message to the bot. |
+| `!adminhelp` (also `!helpadmin`) | Admins only, in a direct message to the bot | Lists all admin commands in one private message. |
 
 **House rule: register your own account, one per site.** The bot can't check that an account belongs to whoever
 registers it, so it works on trust and helps keep the rule: a member can have one active account on Chess.com and one

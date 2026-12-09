@@ -520,8 +520,8 @@ Counts only, 35 days.
 
 | | In the server channel | In a DM to the bot | Slash |
 | --- | --- | --- | --- |
-| Anyone | `!add` (own account, one per site), `!remove` (own), `!results`, `!topgainers`, `!mystats`, `!mystatsfull`, `!100gob`, `!100gobnext`, `!helpblitzbot` | `!obit`, `!blundermap` (testers first), `!export`, `!backfill`, `!myhistory` (registered members who are on the server); `!history`, `!lastgame`, `!mystats`, `!mystatsfull` (anyone on the server; the last two also in the channel) | `/obit`, `/export`, `/backfill`, `/100gob`, `/100gobnext` |
-| Admins (`ADMIN_USER_IDS`) | as above, plus `!add` for others (naming the member), `!remove` anyone, `!bestgame [month]` (also by DM); exempt from cooldowns | `!analysisq`, `!queuemonth [month]`, `!backfillfor <username> <month> [site]`, `!closemonth`, `!setowner`, `!usage`, `!gamestate`, `!obitfor`, `!blundermapfor`, `!say <message>` | |
+| Anyone | `!add` (own account, one per site), `!remove` (own), `!results`, `!topgainers`, `!registrations`, `!mystats`, `!mystatsfull`, `!100gob`, `!100gobnext`, `!helpblitzbot` | `!obit`, `!blundermap` (testers first), `!export`, `!backfill`, `!myhistory` (registered members who are on the server); `!history`, `!lastgame`, `!mystats`, `!mystatsfull`, `!registrations` (anyone on the server; the last three also in the channel) | `/obit`, `/export`, `/backfill`, `/100gob`, `/100gobnext` |
+| Admins (`ADMIN_USER_IDS`) | as above, plus `!add` for others (naming the member), `!remove` anyone, `!bestgame [month]` (also by DM); exempt from cooldowns | `!adminhelp`, `!analysisq`, `!queuemonth [month]`, `!backfillfor <username> <month> [site]`, `!closemonth`, `!setowner`, `!usage`, `!gamestate`, `!obitfor`, `!blundermapfor`, `!say <message>` | |
 | Everyone else in a channel that isn't allowed | ignored | ignored | refused privately |
 
 ## 11. Watching over it
