@@ -33,6 +33,7 @@ import monitoring
 import monthargs
 import monthend
 import obit
+import quality_compare
 import refresh
 import render
 import render_analysis
@@ -402,7 +403,7 @@ async def on_ready():
 
 
 DM_COMMANDS = ("obit", "blundermap", "export", "clear", "backfill", "history", "myhistory", "lastgame", "mystats", "mystatsfull", "bestgame", "registrations")  # the commands members can send the bot in a direct message (mystats, mystatsfull, bestgame and registrations also work in the channel)
-ADMIN_DM_COMMANDS = ("analysisq", "queuemonth", "backfillfor", "closemonth", "setowner", "usage", "gamestate", "obitfor", "blundermapfor", "say", "adminhelp")  # system-type commands: an admin's, and only in a direct message
+ADMIN_DM_COMMANDS = ("analysisq", "queuemonth", "backfillfor", "closemonth", "setowner", "usage", "gamestate", "obitfor", "blundermapfor", "say", "adminhelp", "quality")  # system-type commands: an admin's, and only in a direct message
 ADMIN_HINT = "Admin commands work only in a direct message to me: send it there."
 
 
@@ -525,6 +526,7 @@ def admin_help_message():
         "`!blundermapfor <username> [site] [month|ytd|all]` - read-only blunder map for any player, sent to you only\n"
         "`!closemonth` - close any finished month still open and post its final table\n"
         "`!usage [days]` - daily command counts, unique users, errors, reviews and exports (1–30 days, default 7)\n"
+        "`!quality [month] [limit]` - compare our Stockfish analysis against Lichess's own on analysed Lichess games\n"
         "`!say <message>` - post verbatim in this bot's channel (`POST_CHANNEL_ID`); replies with the post link\n"
         "Channel privileges: `!add <username> <site> @member` (register for others), `!remove` anyone, no cooldowns.\n"
     )
@@ -1947,6 +1949,33 @@ async def analysisq(ctx):
     if counting is not None:
         text += "\n" + render_analysis.render_counting_status(counting)
     await ctx.send(text)
+
+
+@bot.command(name="quality")
+@commands.check(_admin_only)
+async def quality_command(ctx, month: Optional[str] = None, limit: Optional[int] = None):
+    """Admins only: compare our Stockfish worker analysis against Lichess's own server analysis on recent
+    analysed Lichess games (`!quality [month] [limit]`, default latest 100, max 300)."""
+    chosen_month = None
+    if month is not None and limit is None and month.isdigit():
+        limit = int(month)
+        month = None
+    if month is not None:
+        chosen_month = await _month_or_reject(ctx, month, sources.current_month())
+        if chosen_month is None:
+            return
+    sample = 100 if limit is None else max(1, min(int(limit), quality_compare.LICHESS_BATCH_MAX))
+    label = f"{settings.PERF} · {chosen_month}" if chosen_month else f"{settings.PERF} · latest {sample}"
+    async with ctx.typing():
+        async with aiohttp.ClientSession() as session:
+            try:
+                report = await quality_compare.run_quality_check(
+                    session, month=chosen_month, perf=settings.PERF, limit=sample
+                )
+            except (sources.SourceError, aiohttp.ClientError) as exc:
+                await ctx.send(f"Couldn't fetch Lichess analyses: {exc}")
+                return
+    await ctx.send(quality_compare.format_report(report, label=label, top_games=3, max_chars=1900))
 
 
 _queuemonth_lock = asyncio.Lock()

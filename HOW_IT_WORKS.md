@@ -90,7 +90,7 @@ discord.py does, so that cannot go unnoticed again):
   anyone who is on the server and registered, their own accounts only), `!mystats` and `!mystatsfull` (for anyone who is
   on the server; they work in the channel too), `!clear` (deletes
   the bot's own messages in that DM, old ones included: Discord only lets a bot delete its own messages there), and the
-  admin system commands `!analysisq`, `!queuemonth [month]`, `!backfillfor <username> <month> [site]`, `!closemonth`, `!setowner`, `!usage`, `!gamestate`, `!obitfor`, `!blundermapfor`, `!say <message>` (admins only). Nothing else.
+  admin system commands `!analysisq`, `!queuemonth [month]`, `!backfillfor <username> <month> [site]`, `!closemonth`, `!setowner`, `!usage`, `!gamestate`, `!obitfor`, `!blundermapfor`, `!quality [month] [limit]`, `!say <message>` (admins only). Nothing else.
 - Slash commands check the channel themselves.
 
 **Ownership.** `players.added_by` is the Discord ID of the member the account belongs to. "My account" in `!mystats`,
@@ -640,7 +640,7 @@ Find one person's whole story with `journalctl -u playmoreblitz --since "-1day" 
 | `analysis_feed.py`, `game_records.py`, `analysis_queue.py` | Putting games in the queue, and the queue itself (claim/submit/release/prioritise/status) |
 | `analysis.py`, `divider.py` | The method (accuracy, judgement, phases, moments, packing) |
 | `worker.py`, `worker_gateway.py`, `game_data.py` | The analysis worker, the bot server's gateway it calls, reading a game from a site |
-| `analysis_reports.py`, `render_analysis.py` | Reading the analysis for display |
+| `analysis_reports.py`, `render_analysis.py`, `quality_compare.py` | Reading the analysis for display; comparing our Lichess analysis against Lichess's own (`!quality` and CLI) |
 | `obit.py`, `render_obit.py`, `clock_review.py` | Reviews: reading a game reference, own games, requests; the review text; the clock checks (how the time was spent) |
 | `export_data.py` | CSV exports |
 | `blundermap_build.py`, `blundermap.py`, `blundermap_template.html` | The blunder map: building it in a separate process; the page's data and words; the page |
